@@ -38,3 +38,13 @@ public abstract record CancelResult
     /// <summary>A rule failed (422), e.g. <see cref="BookingErrorCodes.AppointmentInPast"/>.</summary>
     public sealed record Rejected(string Code) : CancelResult;
 }
+
+/// <summary>Outcome of an availability query. The API maps each case to an HTTP status.</summary>
+public abstract record AvailabilityResult
+{
+    /// <summary>Free start times of the local day, as dealership-local DateTimeOffsets, earliest first.</summary>
+    public sealed record Slots(Dealership Dealership, IReadOnlyList<DateTimeOffset> StartTimes) : AvailabilityResult;
+
+    /// <summary>Unknown id; <paramref name="Resource"/> is "dealership" or "serviceType".</summary>
+    public sealed record NotFound(string Resource, Guid Id) : AvailabilityResult;
+}

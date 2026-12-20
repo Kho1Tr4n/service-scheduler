@@ -59,3 +59,10 @@ public sealed record AppointmentResponse(
             a.Price, a.Status.ToString(), a.CreatedAt.ToUniversalTime(), a.CancelledAt?.ToUniversalTime());
     }
 }
+
+/// <summary>
+/// Free start times for one local day. Each start time is dealership-local with its UTC offset
+/// (e.g. 2030-07-01T09:00:00+01:00), on the 15-minute grid, and the whole service fits in opening hours.
+/// </summary>
+public sealed record AvailabilityResponse(
+    Guid DealershipId, Guid ServiceTypeId, DateOnly Date, string Timezone, IReadOnlyList<DateTimeOffset> StartTimes);

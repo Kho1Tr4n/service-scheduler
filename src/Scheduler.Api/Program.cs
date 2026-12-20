@@ -11,6 +11,7 @@ builder.Services.AddHealthChecks().AddDbContextCheck<SchedulerDbContext>("databa
 builder.Services.AddSingleton(TimeProvider.System); // the only source of "now"; tests replace it
 builder.Services.AddScoped<BookingService>();
 builder.Services.AddScoped<AppointmentService>();
+builder.Services.AddScoped<AvailabilityService>();
 builder.Services.AddProblemDetails(); // RFC 7807 for errors, including unhandled exceptions (500)
 
 var app = builder.Build();
@@ -22,6 +23,7 @@ app.UseStatusCodePages();
 
 app.MapHealthChecks("/health"); // 200 when the database is reachable, 503 when it is not
 app.MapAppointmentEndpoints();
+app.MapAvailabilityEndpoints();
 
 app.Run();
 

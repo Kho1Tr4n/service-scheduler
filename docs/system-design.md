@@ -13,6 +13,7 @@ _TODO_
 - Reference data (dealerships, bays, technicians, skills, service types) is seeded; no admin API.
 - Customers and vehicles are also seeded; there is no API to create them.
 - Opening hours are the same every day; closed days are future work.
+- Opening hours never contain a daylight-saving switch (in practice switches happen at night, e.g. 01:00–02:00 in the UK). So a 23- or 25-hour local day does not change the slots: the grid inside opening hours is the same as on any other day, only the UTC offset differs. No availability or booking test is needed for this case, because with real opening hours it cannot occur; the calendar logic that would handle it (skipping non-existent local times, listing repeated ones once per offset) already has its own unit tests in `DealershipCalendarTests`. Nothing enforces this assumption in the data yet: a dealership with hours across a switch would get those calendar rules, untested end to end.
 - The 15-minute grid is aligned to the dealership's local time (:00, :15, :30, :45), and opening and closing times are on the grid.
 - An appointment has started once `start_at <= now`: the interval is half-open `[start_at, end_at)`, so the start instant belongs to the appointment. The same rule applies to booking (a start at or before now is `start_in_past`) and to cancelling. An appointment that has started cannot be cancelled, because the vehicle is in the bay.
 - A single currency is used for all prices.
@@ -34,6 +35,8 @@ _TODO_
 
 - `date` is interpreted in the dealership's timezone.
 - A slot is a start time on a 15-minute grid. The client does not choose a bay or technician; they are assigned at booking.
+- Availability does not take a vehicle. A listed start can still give `422` `vehicle_type_not_supported` at booking time; vehicle checks belong to booking.
+- Availability is a snapshot. A listed start can be taken before the customer books it, and then booking returns `409`. The exclusion constraints (ADR 0001) are what make that safe.
 
 #### Errors
 Every error is an RFC 7807 ProblemDetails response with a machine-readable `code`.

@@ -30,24 +30,17 @@ public sealed partial class BookingService(
         var end = start.AddMinutes(serviceType.DurationMinutes);
         var now = clock.GetUtcNow();
 
-        if (start <= now) return Reject(BookingErrorCodes.StartInPast);
-        if (!calendar.IsOnGrid(start)) return Reject(BookingErrorCodes.OffGridStartTime);
-        if (!calendar.IsWithinOpeningHours(start, end)) return Reject(BookingErrorCodes.OutsideOpeningHours);
+        if (BookingRules.FirstTimeViolation(calendar, start, end, now) is { } timeViolation) return Reject(timeViolation);
         if (!await store.IsVehicleTypeSupportedAsync(serviceType.Id, vehicle.VehicleTypeId, ct))
             return Reject(BookingErrorCodes.VehicleTypeNotSupported);
 
-        var technicians = await store.GetActiveTechniciansWithSkillAsync(dealership.Id, serviceType.RequiredSkillId, ct);
-        if (technicians.Count == 0) return Reject(BookingErrorCodes.ServiceNotOffered);
-
-        // Candidates: this dealership only. Appointments of the whole local day are loaded for the ranking.
-        var bays = await store.GetActiveBaysAsync(dealership.Id, ct);
+        // Candidates: this dealership only (same selection as availability). The whole local day is loaded
+        // because technicians are ranked by booked minutes that day.
         var (dayStart, dayEnd) = calendar.DayRangeUtc(calendar.LocalDateOf(start));
-        var appointments = await store.GetActiveAppointmentsAsync(
-            bays.Select(b => b.Id).ToList(), technicians.Select(t => t.Technician.Id).ToList(),
-            Min(dayStart, start), Max(dayEnd, end), ct);
+        var schedule = await ResourceSchedule.LoadAsync(store, dealership, serviceType, Min(dayStart, start), Max(dayEnd, end), ct);
+        if (!schedule.HasSkilledTechnicians) return Reject(BookingErrorCodes.ServiceNotOffered);
 
-        var candidates = CandidateRanker.Rank(new CandidateQuery(
-            dealership.Id, serviceType.RequiredSkillId, start, end, bays, technicians, appointments, calendar));
+        var candidates = schedule.CandidatesAt(start);
 
         // Insert the best candidate; on 23P01 another request won that bay or technician, so try the next one.
         // The violated constraint says which resource is taken: later candidates using it are skipped, so a
