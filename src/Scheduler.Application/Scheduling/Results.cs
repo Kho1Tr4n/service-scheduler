@@ -1,0 +1,23 @@
+using Scheduler.Domain;
+
+namespace Scheduler.Application.Scheduling;
+
+public sealed record BookAppointmentCommand(Guid DealershipId, Guid VehicleId, Guid ServiceTypeId, DateTimeOffset StartAt);
+
+/// <summary>Outcome of a booking. The API maps each case to an HTTP status.</summary>
+public abstract record BookingResult
+{
+    /// <summary>Number of inserts rejected with 23P01 before the final outcome.</summary>
+    public int Retries { get; init; }
+
+    public sealed record Booked(Appointment Appointment) : BookingResult;
+
+    /// <summary>Unknown id; <paramref name="Resource"/> is e.g. "dealership".</summary>
+    public sealed record NotFound(string Resource, Guid Id) : BookingResult;
+
+    /// <summary>A business rule failed (422); <paramref name="Code"/> is one of <see cref="BookingErrorCodes"/>.</summary>
+    public sealed record Rejected(string Code) : BookingResult;
+
+    /// <summary>No free bay and technician pair (409 no_availability).</summary>
+    public sealed record Conflict(IReadOnlyList<DateTimeOffset> Alternatives) : BookingResult;
+}

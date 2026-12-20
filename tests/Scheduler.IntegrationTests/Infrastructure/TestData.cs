@@ -9,6 +9,10 @@ namespace Scheduler.IntegrationTests.Infrastructure;
 /// </summary>
 public sealed record TestDealership(Guid BayA, Guid BayB, Guid TechnicianA, Guid TechnicianB, Guid VehicleId, Guid ServiceTypeId)
 {
+    public Guid DealershipId { get; init; }
+    public Guid SkillId { get; init; }
+    public Guid VehicleTypeId { get; init; }
+
     public static readonly DateTimeOffset Monday0900 = new(2030, 1, 7, 9, 0, 0, TimeSpan.Zero);
 
     public static async Task<TestDealership> CreateAsync(PostgresFixture db)
@@ -36,9 +40,17 @@ public sealed record TestDealership(Guid BayA, Guid BayB, Guid TechnicianA, Guid
 
         await using var context = db.CreateDbContext();
         context.AddRange(dealership, skill, vehicleType, serviceType, customer, vehicle, bayA, bayB, techA, techB);
+        // Both technicians hold the skill and the service applies to the vehicle type, so the dealership is bookable.
+        context.AddRange(
+            new TechnicianSkill { TechnicianId = techA.Id, SkillId = skill.Id },
+            new TechnicianSkill { TechnicianId = techB.Id, SkillId = skill.Id },
+            new ServiceTypeVehicleType { ServiceTypeId = serviceType.Id, VehicleTypeId = vehicleType.Id });
         await context.SaveChangesAsync();
 
-        return new TestDealership(bayA.Id, bayB.Id, techA.Id, techB.Id, vehicle.Id, serviceType.Id);
+        return new TestDealership(bayA.Id, bayB.Id, techA.Id, techB.Id, vehicle.Id, serviceType.Id)
+        {
+            DealershipId = dealership.Id, SkillId = skill.Id, VehicleTypeId = vehicleType.Id,
+        };
     }
 
     public Appointment Appointment(Guid bayId, Guid technicianId, DateTimeOffset start, int minutes = 60,

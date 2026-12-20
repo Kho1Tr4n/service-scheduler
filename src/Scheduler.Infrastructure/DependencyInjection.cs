@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Scheduler.Application.Scheduling.Ports;
 using Scheduler.Infrastructure.Persistence;
+using Scheduler.Infrastructure.Scheduling;
 
 namespace Scheduler.Infrastructure;
 
@@ -17,6 +19,12 @@ public static class DependencyInjection
 
         services.AddDbContext<SchedulerDbContext>(options =>
             SchedulerDbContextOptions.Configure(options, connectionString));
+        // The writer needs a fresh context per insert (see EfAppointmentWriter); scoped so it shares the options.
+        services.AddDbContextFactory<SchedulerDbContext>(options =>
+            SchedulerDbContextOptions.Configure(options, connectionString), ServiceLifetime.Scoped);
+
+        services.AddScoped<ISchedulingReadStore, EfSchedulingReadStore>();
+        services.AddScoped<IAppointmentWriter, EfAppointmentWriter>();
 
         return services;
     }
