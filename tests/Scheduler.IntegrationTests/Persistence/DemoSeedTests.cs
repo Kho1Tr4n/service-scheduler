@@ -22,6 +22,7 @@ public class DemoSeedTests(PostgresFixture db)
             "SELECT max(n) FROM (SELECT count(DISTINCT t.id) AS n FROM technician t " +
             "JOIN technician_skill ts ON ts.technician_id = t.id GROUP BY t.dealership_id) x") >= 2);
         Assert.True(await ScalarAsync(connection, "SELECT count(*) FROM service_type_vehicle_type") >= 1);
+        Assert.True(await ScalarAsync(connection, "SELECT count(*) FROM customer") >= 1);
         Assert.True(await ScalarAsync(connection, "SELECT count(*) FROM vehicle") >= 1);
         Assert.True(await ScalarAsync(connection, "SELECT count(*) FROM appointment") == 0);
 

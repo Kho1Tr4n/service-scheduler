@@ -1,6 +1,6 @@
 # 01 — Solution and database foundation
 
-Status: In progress <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
+Status: Done <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
 
 ## Spec
 
@@ -88,6 +88,7 @@ Status: In progress <!-- Spec draft → Spec approved → Plan approved → In p
 - [x] T1: Create solution, 6 projects, references (Api → Application, Infrastructure; Infrastructure → Application → Domain; tests → as needed), `Directory.Build.props`. Unit test: Domain assembly references no `Microsoft.*`/third-party assemblies. (AC-1)
 - [x] T2: Domain entities, `SchedulerDbContext`, Fluent configurations, `InitialSchema` migration (tables, CHECK constraints, `btree_gist`, no exclusion constraints yet). `PostgresFixture`. Integration test for tables, columns, extension and both constraint names — the constraint-name part fails until T3. Switch the AC-1 test to `typeof(Appointment).Assembly`. (AC-1, AC-2)
   - Deviation: the exclusion-constraint check (`AC2_Migration_CreatesBothExclusionConstraintsOnAppointment`) is committed with `Skip = "Exclusion constraints are added in T3"` instead of failing, so no red test is committed. T3 removes the skip.
+  - Deviation: there is no `Persistence/Configurations/` folder; all Fluent mapping is inline in `SchedulerDbContext.OnModelCreating`, which is short enough for 11 tables. Two files not in the plan were added: `SchedulerDbContextOptions.cs` (one place that configures Npgsql and snake_case, shared by the API, `dotnet ef` and tests) and `DesignTimeDbContextFactory.cs` (lets `dotnet ef` build the model without a connection or password). Found by the reviewer (finding 1).
 - [x] T3: Write constraint tests AC-3, AC-4, AC-5, AC-6, AC-7; remove the `Skip` from `AC2_Migration_CreatesBothExclusionConstraintsOnAppointment`; confirm AC-3/AC-4 fail (and AC-2's constraint check), and paste that failing output into Verification. Add the `EXCLUDE` constraints as raw SQL to the migration; all pass. (AC-2, AC-3, AC-4, AC-5, AC-6, AC-7)
 - [x] T4: Api startup: config from `ConnectionStrings__Scheduler`, migrate on startup, `/health` with DB check. Integration tests: 200 against the container, 503 against an unreachable port, using a short connection timeout (`Timeout=2`) so the test does not hang. (AC-9)
   - Deviation: the 503 test does not use an unreachable port. The API migrates on startup, so it cannot start without a database; the test starts a dedicated container, starts the API, stops the container, then calls `/health`. `Timeout=2` is kept. The 200 test runs in environment `Testing` so the demo seed never writes into the shared test database.
@@ -99,7 +100,11 @@ Status: In progress <!-- Spec draft → Spec approved → Plan approved → In p
 
 ## Verification
 
-_Filled in at the end._
+### Manual check by Khoi, 2026-12-20
+- `docker compose up -d --build` from a clean state: db healthy, api started,
+  `GET /health` returned Healthy.
+- psql: an EV battery check for Ana in Bay 1, 09:00 to 11:00, was accepted. A second one for
+  Ana in Bay 2, 10:00 to 12:00, was rejected by `no_technician_overlap`.
 
 ### T3: failing run before the exclusion constraints existed
 
@@ -142,3 +147,18 @@ From a clean state (`docker compose down -v`, then `docker compose up -d --build
 - Stack removed afterwards with `docker compose down -v`.
 
 After T6: build 0 warnings / 0 errors; unit 2 passed / 0 failed / 0 skipped; integration 25 passed / 0 failed / 0 skipped.
+
+### Final verification and review, 2026-12-20
+
+- Commands run (after review fixes): `dotnet build`; `dotnet test` (both projects).
+- Results: build 0 warnings / 0 errors; unit 2 passed / 0 failed / 0 skipped; integration 25 passed / 0 failed / 0 skipped.
+- Reviewer verdict: **REVIEW: PASS** (1 warning, 5 nits).
+- Findings fixed: 1 (unrecorded deviation, now under T2), 2 (status), 3 (Verification placeholder), 4 (AC-8 seed test also asserts customers).
+- Findings not fixed (user's decision): 5 (back-to-back only tested earlier-slot-first; `[)` bounds make the reverse order equivalent), 6 (literal `'Cancelled'` in the constraint SQL; already a recorded risk, caught by AC-6).
+- Also updated: ADR 0001 Verification section now lists the tests that exist (constraint names, AC-6, AC-7 control case) and what remains for Feature 02.
+
+**Not covered by the reviewer:**
+- AC-10 (`docker compose up` from a clean state): the reviewer cannot run commands and relied only on the manual record above. It was checked by Claude, not by the reviewer.
+- Files the reviewer did not read: `Dockerfile`, `.dockerignore`, `Directory.Build.props`, `src/Scheduler.Domain/Entities.cs`, `src/Scheduler.Infrastructure/Persistence/DemoData.cs`, `tests/Scheduler.IntegrationTests/Infrastructure/PostgresFixture.cs`, `ApiFactory.cs`, `TestData.cs`, `src/Scheduler.Api/appsettings.json`, `docs/system-design.md` §5, `docs/ai-log.md`. Its check that columns match §5 rests only on the expected lists in `SchemaTests.cs`. The user reviewed these files during each task.
+
+**Open issues:** none blocking. Carried to Feature 02: concurrency test (ADR 0001) and translating `23P01` into a retry or `409`. Carried to Future Work: run migrations as a separate deployment step when there is more than one API instance.

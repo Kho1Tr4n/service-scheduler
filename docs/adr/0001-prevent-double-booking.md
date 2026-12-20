@@ -76,7 +76,13 @@ correctness in every case.
 
 ## Verification
 
-- Integration test: inserting two overlapping active appointments for the same bay fails with `23P01`.
-- Integration test: back-to-back appointments `[09:00,10:00)` and `[10:00,11:00)` both succeed.
-- Integration test: a cancelled appointment no longer blocks its slot.
-- Concurrency test: N parallel requests for one available bay/technician produce exactly one confirmed booking.
+Integration tests in `tests/Scheduler.IntegrationTests/Persistence/` (Feature 01), against a real PostgreSQL container with the real migration:
+
+- Same bay, different technicians, overlapping intervals: the second insert fails with `23P01` and constraint `no_bay_overlap` (AC-3).
+- Same technician, different bays, overlapping intervals: the second insert fails with `23P01` and constraint `no_technician_overlap` (AC-4). Checking the constraint name proves each constraint works on its own.
+- Back-to-back appointments `[09:00,10:00)` and `[10:00,11:00)` on the same bay and technician both succeed (AC-5).
+- A cancelled appointment does not block an overlapping booking on the same bay and technician (AC-6). This also catches a rename of the `Cancelled` status that the constraint's `WHERE` clause depends on.
+- Control case: overlapping appointments on different bays and different technicians both succeed (AC-7).
+- The schema test checks that both constraints exist on `appointment` (AC-2), so a later migration that drops them fails the build.
+
+Still to come (Feature 02): a concurrency test where N parallel booking requests for one available bay and technician produce exactly one confirmed booking, and the translation of `23P01` into a retry or `409`.
