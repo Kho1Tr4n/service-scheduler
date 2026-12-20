@@ -93,7 +93,9 @@ Status: In progress <!-- Spec draft → Spec approved → Plan approved → In p
   - Deviation: the 503 test does not use an unreachable port. The API migrates on startup, so it cannot start without a database; the test starts a dedicated container, starts the API, stops the container, then calls `/health`. `Timeout=2` is kept. The 200 test runs in environment `Testing` so the demo seed never writes into the shared test database.
 - [x] T5: `DemoSeeder` (2 dealerships; one service type with exactly one qualified technician at a dealership), run on startup in Development when empty. Integration tests: seed present in Development, no duplicates after a second start, nothing seeded in Production. (AC-8)
   - Deviation: `DemoSeeder` is split into `DemoData` (fixed ids and rows) and `DatabaseInitializer` (migrate, then seed if Development and no dealerships). Seed tests each create their own empty database in the shared container (`PostgresFixture.CreateEmptyDatabaseAsync`), because the seed only runs on an empty database. The seed also includes one inactive bay and one inactive technician (who holds the EV skill), so Feature 02 can show they are not candidates.
-- [ ] T6: `Dockerfile`, `.dockerignore`, `docker-compose.yml` (postgres with healthcheck; API with `ASPNETCORE_ENVIRONMENT=Development` and `ConnectionStrings__Scheduler`). Unit test: no `appsettings*.json` contains `Password=`. Manual check: `docker compose up` from a clean state, then `GET /health` → 200; output recorded in Verification. (AC-10, AC-11)
+- [x] T6: `Dockerfile`, `.dockerignore`, `docker-compose.yml` (postgres with healthcheck; API with `ASPNETCORE_ENVIRONMENT=Development` and `ConnectionStrings__Scheduler`). Unit test: no `appsettings*.json` contains `Password=`. Manual check: `docker compose up` from a clean state, then `GET /health` → 200; output recorded in Verification. (AC-10, AC-11)
+  - Addition (requested): `restart: on-failure` on the API service, because the API exits if it cannot reach the database at startup.
+  - Deviation: the PostgreSQL port is not published to the host (only the API on 8080), so it cannot clash with a local PostgreSQL. The password defaults to a local development value and can be overridden with `POSTGRES_PASSWORD`.
 
 ## Verification
 
@@ -128,3 +130,15 @@ Failed!  - Failed:     3, Passed:    17, Skipped:     0, Total:    20, Duration:
 ```
 
 After adding the constraints: unit 1 passed / 0 failed; integration 20 passed / 0 failed / 0 skipped.
+
+### T6: manual `docker compose up` check (AC-10), 2026-12-20
+
+From a clean state (`docker compose down -v`, then `docker compose up -d --build`):
+- `db` healthy, then `api` started; API log: `Applying migration '20261220064210_InitialSchema'`, `Now listening on: http://[::]:8080`. (One `fail:` log line before it is EF Core querying `__EFMigrationsHistory` before it exists; expected on a new database.)
+- `GET http://localhost:8080/health` → `200 Healthy` about 4 s after the API started.
+- Database: 2 dealerships, 5 bays, 5 technicians, 4 vehicles; exclusion constraints `no_bay_overlap`, `no_technician_overlap`.
+- `docker compose restart api` → still `Healthy`, still 2 dealerships (no duplicate seed).
+- `restart: on-failure`: with `db` stopped, the API exited at startup and was restarted by Docker; after `db` started again, `/health` → `200` within about 10 s (restart count 2).
+- Stack removed afterwards with `docker compose down -v`.
+
+After T6: build 0 warnings / 0 errors; unit 2 passed / 0 failed / 0 skipped; integration 25 passed / 0 failed / 0 skipped.

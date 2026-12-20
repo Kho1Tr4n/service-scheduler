@@ -1,0 +1,34 @@
+# Local demo: `docker compose up`, then GET http://localhost:8080/health
+# The password below is a local development value only. Override it with POSTGRES_PASSWORD
+# in your shell or a .env file (git-ignored); it is never stored in appsettings.json.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: scheduler
+      POSTGRES_USER: scheduler
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scheduler_local_dev}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scheduler -d scheduler"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development   # seeds demo data into an empty database
+      ConnectionStrings__Scheduler: Host=db;Port=5432;Database=scheduler;Username=scheduler;Password=${POSTGRES_PASSWORD:-scheduler_local_dev}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    # The API exits if it cannot reach the database at startup (it migrates first);
+    # restart it until PostgreSQL accepts connections.
+    restart: on-failure
+
+volumes:
+  pgdata:
