@@ -4,7 +4,19 @@
 _TODO_
 
 ## 2. Assumptions
-_TODO_
+- One service type, one bay, one technician and one vehicle per appointment.
+- Technicians work all opening hours; no shifts or leave.
+- Bookings only in the future and inside the dealership's opening hours.
+- Times stored in UTC; each dealership has its own timezone.
+- Any bay can handle any service type.
+- No authentication; vehicle ownership verification is out of scope.
+- Reference data (dealerships, bays, technicians, skills, service types) is seeded; no admin API.
+- Customers and vehicles are also seeded; there is no API to create them.
+- Opening hours are the same every day; closed days are future work.
+- The 15-minute grid is aligned to the dealership's local time (:00, :15, :30, :45), and opening and closing times are on the grid.
+- An appointment is in the past once it has started (`start_at < now`). An in-progress appointment cannot be cancelled, because the vehicle is still in the bay.
+- A single currency is used for all prices.
+- Appointment statuses `Completed` and `NoShow` are out of scope.
 
 ## 3. Architecture Diagram
 _TODO (Mermaid)_
@@ -12,8 +24,160 @@ _TODO (Mermaid)_
 ## 4. Components
 _TODO_
 
+### API
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/dealerships/{id}/availability?serviceTypeId=&date=` | Free slots for that day; `200` with an empty list if no active technician has the required skill |
+| POST | `/appointments` | Book an appointment for a `dealershipId`, `vehicleId`, `serviceTypeId` and start time: `201 Created`, or an error from the table below |
+| GET | `/appointments/{id}` | Read one appointment |
+| POST | `/appointments/{id}/cancel` | Soft cancel; frees the slot. Already cancelled → `200` with current state; past appointment → `422` `appointment_in_past` |
+
+- `date` is interpreted in the dealership's timezone.
+- A slot is a start time on a 15-minute grid. The client does not choose a bay or technician; they are assigned at booking.
+
+#### Errors
+Every error is an RFC 7807 ProblemDetails response with a machine-readable `code`.
+
+| Status | Code | When |
+|---|---|---|
+| `400` | | Malformed request (missing or unparseable fields) |
+| `404` | | Unknown id (dealership, vehicle, service type, appointment) |
+| `422` | `start_in_past` | Booking start time is in the past |
+| `422` | `off_grid_start_time` | Start time is not on the 15-minute grid |
+| `422` | `outside_opening_hours` | `[start_at, end_at)` is not inside the dealership's opening hours |
+| `422` | `vehicle_type_not_supported` | The vehicle's type is not supported by the service type |
+| `422` | `service_not_offered` | The dealership has no active technician with the required skill |
+| `409` | `no_availability` | No free bay and technician pair at the requested start; includes up to 3 alternative start times |
+| `422` | `appointment_in_past` | Cancelling an appointment that has already started (`start_at < now`) |
+
+Checks run in a fixed order and only the first failure is returned: `400`, then `404`, then the `422` rules in the order of the table, then `409`.
+
+The `no_availability` alternatives are searched at most 7 days ahead; the list is empty if none are found. Inactive bays and technicians are not candidates; they never produce an error of their own.
+
+No OpenAPI file is written by hand; it will be generated from code. `.http` examples come with Feature 02.
+
+### Booking rules
+1. The start time is in the future, on the 15-minute grid, and `[start_at, end_at)` falls inside the dealership's opening hours.
+2. The vehicle's type must be supported by the service type (`service_type_vehicle_type`); otherwise `422` `vehicle_type_not_supported`.
+3. The system picks the bay and technician, always from the requested dealership. This is enforced in the application, with a test; there is no database constraint for now.
+4. Only active bays and active technicians are candidates.
+5. Technicians without the service type's required skill are never candidates. If the dealership has no active technician with that skill, booking returns `422` with code `service_not_offered`.
+6. A bay or technician never holds two overlapping non-cancelled appointments (database exclusion constraints, [ADR 0001](adr/0001-prevent-double-booking.md)). If no bay and technician pair is free, the response is `409` with up to 3 alternative start times within the next 7 days.
+7. `price` is copied from `service_type.price` when the appointment is booked.
+
 ## 5. Data Model
-_TODO_
+```mermaid
+erDiagram
+    dealership ||--o{ bay : has
+    dealership ||--o{ technician : employs
+    technician ||--o{ technician_skill : has
+    skill ||--o{ technician_skill : "held by"
+    skill ||--o{ service_type : "required by"
+    service_type ||--o{ service_type_vehicle_type : "applies to"
+    vehicle_type ||--o{ service_type_vehicle_type : supports
+    customer ||--o{ vehicle : owns
+    vehicle_type ||--o{ vehicle : classifies
+    vehicle ||--o{ appointment : "booked for"
+    service_type ||--o{ appointment : "performed in"
+    bay ||--o{ appointment : hosts
+    technician ||--o{ appointment : "assigned to"
+
+    dealership {
+        uuid id PK
+        text name
+        text phone
+        text timezone
+        time opening_time
+        time closing_time
+    }
+    bay {
+        uuid id PK
+        uuid dealership_id FK
+        text name
+        bool is_active
+    }
+    technician {
+        uuid id PK
+        uuid dealership_id FK
+        text name
+        text phone
+        bool is_active
+    }
+    skill {
+        uuid id PK
+        text name
+        text description
+    }
+    technician_skill {
+        uuid technician_id PK,FK
+        uuid skill_id PK,FK
+    }
+    vehicle_type {
+        uuid id PK
+        text name
+        text description
+    }
+    service_type {
+        uuid id PK
+        text name
+        text description
+        int duration_minutes
+        uuid required_skill_id FK
+        numeric price
+    }
+    service_type_vehicle_type {
+        uuid service_type_id PK,FK
+        uuid vehicle_type_id PK,FK
+    }
+    customer {
+        uuid id PK
+        text name
+        text phone
+        text email
+    }
+    vehicle {
+        uuid id PK
+        uuid customer_id FK
+        uuid vehicle_type_id FK
+        text vin
+        text plate
+        text make
+        text model
+    }
+    appointment {
+        uuid id PK
+        uuid vehicle_id FK
+        uuid service_type_id FK
+        uuid bay_id FK
+        uuid technician_id FK
+        timestamptz start_at
+        timestamptz end_at
+        numeric price
+        text status
+        timestamptz created_at
+        timestamptz cancelled_at
+    }
+```
+
+| Table | Purpose |
+|---|---|
+| `dealership` | A service location, with its timezone and daily opening hours. |
+| `bay` | A physical service bay at a dealership; inactive bays are not bookable. |
+| `technician` | A technician who works at a dealership; inactive technicians are not bookable. |
+| `skill` | A qualification that a service type may require. |
+| `technician_skill` | Which skills each technician holds. |
+| `vehicle_type` | A category of vehicle, used to check which service types apply. |
+| `service_type` | A bookable service: its duration, list price and required skill. |
+| `service_type_vehicle_type` | Which vehicle types each service type can be performed on. |
+| `customer` | A vehicle owner's contact details. |
+| `vehicle` | A customer's vehicle and its type. |
+| `appointment` | A booking that pairs a vehicle, service type, bay and technician over `[start_at, end_at)`. |
+
+Notes:
+- The customer and dealership of an appointment are derived from its vehicle and bay; they are not stored on `appointment`.
+- `end_at = start_at + service_type.duration_minutes`. It is stored because the exclusion constraints need it (see [ADR 0001](adr/0001-prevent-double-booking.md)).
+- Both `price` columns are `numeric(12,2)`. `appointment.price` is copied from `service_type.price` at booking time. `status` is `Confirmed` or `Cancelled`.
+- Bays and technicians are independent resources, paired only per appointment.
 
 ## 6. Data Flow (booking request)
 _TODO_
