@@ -1,0 +1,203 @@
+# Booking API walkthrough (Feature 02). Run against `docker compose up` (Development, demo seed data).
+# Works with the VS Code REST Client extension and Visual Studio / Rider .http support.
+# Each request says what it shows and the status to expect ("Expect: NNN").
+#
+# Demo data (src/Scheduler.Infrastructure/Persistence/DemoData.cs):
+#   Northside Motors, Europe/London, open 08:00-18:00. Ana is the only active technician with
+#   the EV skill, so two "EV battery check" bookings at the same time cannot both succeed,
+#   even though two bays are free.
+#   Riverside Auto has no technician with the EV skill.
+#
+# The day below is in the future and on British Summer Time (+01:00). If it is in the past
+# when you run this, change @day and the +01:00 start times to a later date.
+
+@base = http://localhost:8080
+@day = 2027-09-14
+
+@northside = 10000000-0000-0000-0000-000000000001
+@riverside = 10000000-0000-0000-0000-000000000002
+@oilChange = 40000000-0000-0000-0000-000000000001
+@evBatteryCheck = 40000000-0000-0000-0000-000000000004
+@customerOneHatchback = 80000000-0000-0000-0000-000000000001
+@customerOneEv = 80000000-0000-0000-0000-000000000002
+@customerTwoEv = 80000000-0000-0000-0000-000000000003
+@unknownId = 99999999-9999-9999-9999-999999999999
+
+# ---------------------------------------------------------------------------------------------
+# The story: availability, book, read back, book the same slot again, cancel, availability again
+# ---------------------------------------------------------------------------------------------
+
+### 1. Free start times for an EV battery check (120 min) at Northside, in local time.
+#    10:00 is listed. The last start is 16:00, because the service must end by closing at 18:00.
+# Expect: 200
+GET {{base}}/dealerships/{{northside}}/availability?serviceTypeId={{evBatteryCheck}}&date={{day}}
+
+### 2. Book 10:00 for customer one's EV. Ana and a bay are assigned; the price is copied from the service type.
+# Expect: 201
+# @name book
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneEv}}",
+  "serviceTypeId": "{{evBatteryCheck}}",
+  "startAt": "{{day}}T10:00:00+01:00"
+}
+
+### 3. Read the appointment back.
+# Expect: 200
+GET {{base}}/appointments/{{book.response.body.$.id}}
+
+### 4. Book the same start for customer two's EV. Bay 2 is free, but Ana is not, and nobody
+#    else has the EV skill: 409 no_availability.
+# Expect: 409
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerTwoEv}}",
+  "serviceTypeId": "{{evBatteryCheck}}",
+  "startAt": "{{day}}T10:00:00+01:00"
+}
+
+### 5. Availability now leaves out every start from 08:15 to 11:45: each would overlap Ana's 10:00-12:00.
+# Expect: 200
+GET {{base}}/dealerships/{{northside}}/availability?serviceTypeId={{evBatteryCheck}}&date={{day}}
+
+### 6. Cancel the appointment. The slot is freed; the row stays with status Cancelled.
+# Expect: 200
+POST {{base}}/appointments/{{book.response.body.$.id}}/cancel
+
+### 7. Cancel again: no error, 200 with the current (cancelled) state.
+# Expect: 200
+POST {{base}}/appointments/{{book.response.body.$.id}}/cancel
+
+### 8. Availability again: 10:00 is listed again.
+# Expect: 200
+GET {{base}}/dealerships/{{northside}}/availability?serviceTypeId={{evBatteryCheck}}&date={{day}}
+
+# ---------------------------------------------------------------------------------------------
+# Every row of the error table (docs/system-design.md, Errors), in check order
+# ---------------------------------------------------------------------------------------------
+
+### 400: the body is not valid JSON.
+# Expect: 400
+POST {{base}}/appointments
+Content-Type: application/json
+
+{ "dealershipId": "{{northside}}",
+
+### 400: startAt has no UTC offset, so it is ambiguous.
+# Expect: 400
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneHatchback}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "{{day}}T10:00:00"
+}
+
+### 400: the appointment id is not a GUID.
+# Expect: 400
+GET {{base}}/appointments/not-a-guid
+
+### 400: availability without a date.
+# Expect: 400
+GET {{base}}/dealerships/{{northside}}/availability?serviceTypeId={{oilChange}}
+
+### 404: unknown vehicle.
+# Expect: 404
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{unknownId}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "{{day}}T10:00:00+01:00"
+}
+
+### 404: unknown appointment.
+# Expect: 404
+GET {{base}}/appointments/{{unknownId}}
+
+### 404: cancelling an unknown appointment.
+# Expect: 404
+POST {{base}}/appointments/{{unknownId}}/cancel
+
+### 404: availability for an unknown dealership.
+# Expect: 404
+GET {{base}}/dealerships/{{unknownId}}/availability?serviceTypeId={{oilChange}}&date={{day}}
+
+### 422 start_in_past: the start is not in the future.
+# Expect: 422
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneHatchback}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "2020-01-07T10:00:00+00:00"
+}
+
+### 422 off_grid_start_time: 10:07 is not on the 15-minute grid.
+# Expect: 422
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneHatchback}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "{{day}}T10:07:00+01:00"
+}
+
+### 422 outside_opening_hours: a 60-minute oil change at 17:30 would end at 18:30, after closing.
+# Expect: 422
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneHatchback}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "{{day}}T17:30:00+01:00"
+}
+
+### 422 vehicle_type_not_supported: an oil change for an electric car.
+# Expect: 422
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{northside}}",
+  "vehicleId": "{{customerOneEv}}",
+  "serviceTypeId": "{{oilChange}}",
+  "startAt": "{{day}}T10:00:00+01:00"
+}
+
+### 422 service_not_offered: Riverside has no active technician with the EV skill.
+#    Riverside is on Europe/Berlin time (+02:00 in September), open 07:30-17:00.
+# Expect: 422
+POST {{base}}/appointments
+Content-Type: application/json
+
+{
+  "dealershipId": "{{riverside}}",
+  "vehicleId": "{{customerOneEv}}",
+  "serviceTypeId": "{{evBatteryCheck}}",
+  "startAt": "{{day}}T10:00:00+02:00"
+}
+
+### 409 no_availability: shown by request 4 above.
+
+### 422 appointment_in_past: cancelling an appointment that has already started (start_at <= now).
+#    This error cannot be produced through the API: booking only accepts future starts, so an
+#    appointment only reaches this state when time passes. It is covered by the integration test
+#    AC19_CancelStartedAppointment_Returns422AppointmentInPast_AndKeepsIt
+#    (tests/Scheduler.IntegrationTests/Api/CancelApiTests.cs), which moves a fake clock past the start.

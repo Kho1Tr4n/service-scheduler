@@ -57,7 +57,9 @@ Checks run in a fixed order and only the first failure is returned: `400`, then 
 
 The `no_availability` alternatives are searched at most 7 days ahead; the list is empty if none are found. Inactive bays and technicians are not candidates; they never produce an error of their own.
 
-No OpenAPI file is written by hand; it will be generated from code. `.http` examples come with Feature 02.
+No OpenAPI file is written by hand. The document is generated from the endpoints and served in Development only, at `/openapi/v1.json`; every operation lists its status codes, with errors as `application/problem+json` ProblemDetails. The `ProblemDetails` schema has the `code` extension with every code in this table as its values (added by a document transformer, `ProblemCodeSchema`).
+
+[`docs/api/booking.http`](api/booking.http) has a request for every endpoint and every row of this table, using the demo seed ids, ordered as a walkthrough: availability, book, read back, book the same slot again (`409`), cancel, availability again.
 
 ### Booking rules
 1. The start time is in the future, on the 15-minute grid, and `[start_at, end_at)` falls inside the dealership's opening hours.
@@ -183,7 +185,13 @@ Notes:
 - Bays and technicians are independent resources, paired only per appointment.
 
 ## 6. Data Flow (booking request)
-_TODO_
+1. `POST /appointments`: the endpoint parses the body (`400` on bad input) and calls `BookingService`. It does no booking logic itself.
+2. `BookingService` loads the dealership, vehicle and service type (`404`), then checks the time rules in `BookingRules` and the vehicle type (`422`, in error-table order).
+3. `ResourceSchedule` loads the dealership's active bays, active technicians with the required skill and that day's appointments (`422 service_not_offered` if there is no such technician), and ranks the free bay and technician pairs: technician with the fewest booked minutes that local day first, ties by id.
+4. `EfAppointmentWriter` inserts the first pair in its own transaction, after advisory locks on the bay and then the technician ([ADR 0002](adr/0002-advisory-locks-against-constraint-deadlocks.md)). The exclusion constraints decide ([ADR 0001](adr/0001-prevent-double-booking.md)): on `23P01` the next pair that avoids the taken bay or technician is tried, at most 5 attempts.
+5. `201` with the appointment, its price copied from the service type; `409 no_availability` when no pair is left. One structured log line is written per request.
+
+`GET /dealerships/{id}/availability` uses the same `BookingRules` and `ResourceSchedule`, so a listed start is bookable at the moment it is listed.
 
 ## 7. Concurrency & Consistency
 _TODO_

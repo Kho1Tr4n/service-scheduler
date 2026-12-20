@@ -12,6 +12,7 @@ builder.Services.AddSingleton(TimeProvider.System); // the only source of "now";
 builder.Services.AddScoped<BookingService>();
 builder.Services.AddScoped<AppointmentService>();
 builder.Services.AddScoped<AvailabilityService>();
+builder.Services.AddOpenApi(o => o.AddDocumentTransformer(ProblemCodeSchema.AddAsync)); // generated from the endpoints; served in Development only
 builder.Services.AddProblemDetails(); // RFC 7807 for errors, including unhandled exceptions (500)
 
 var app = builder.Build();
@@ -20,6 +21,9 @@ await app.Services.InitializeDatabaseAsync(seedDemoData: app.Environment.IsDevel
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+
+if (app.Environment.IsDevelopment())
+    app.MapOpenApi(); // /openapi/v1.json
 
 app.MapHealthChecks("/health"); // 200 when the database is reachable, 503 when it is not
 app.MapAppointmentEndpoints();

@@ -165,7 +165,8 @@ Cross-cutting
   - Design doc: new assumption that opening hours never contain a DST switch, and why no test is needed.
   - Red step: 14 unit tests failed at the stub (`NotImplementedException`); 7 API tests failed with 500; 6 API tests (400 cases) passed already because the endpoint parses the query. Result: unit 94/94, integration 103/103.
 - [ ] T10: Alternatives in `409` (unit + integration) (AC-22) — *deferrable*
-- [ ] T11: OpenAPI in Development + `docs/api/booking.http` covering every endpoint and error row with demo ids; design doc §6 and ADR 0001 note (AC-23, AC-24) — *deferrable*
+- [x] T11: OpenAPI in Development + `docs/api/booking.http` covering every endpoint and error row with demo ids; design doc §6 and ADR 0001 note (AC-23, AC-24) — *deferrable*
+  - Done: OpenAPI in Development only, with the `code` extension and its values on `ProblemDetails` (document transformer `ProblemCodeSchema`); `OpenApiTests` (6). Red step: 4 document tests failed with 404 before `MapOpenApi`; the `code` test failed (no property) before the transformer. `booking.http` run against compose, see Verification. `appointment_in_past` is not in the file as a request: it cannot be produced through the API (booking only accepts future starts); the file points to `AC19_CancelStartedAppointment_Returns422AppointmentInPast_AndKeepsIt` (user decision, no seed data). README: clone → compose → first booking, with a PowerShell variant (tried with Windows PowerShell 5.1: 201). The ADR 0001 note already pointed at the concurrency tests; unchanged.
 
 AC coverage check: AC-1–AC-14a in T2–T6; AC-15 in T7; AC-16 in T6; AC-17–AC-19 in T8; AC-20–AC-21 in T9; AC-22 in T10; AC-23–AC-24 in T11; AC-25 in T1 (and every service test uses `FakeTimeProvider`); AC-26 in T6b; AC-27 in T7; AC-28 in T8.
 
@@ -178,3 +179,25 @@ _In progress; completed at the end._
 **Deadlock fix (ADR 0002), 2026-12-20.** Before: 2 of 12 full-suite runs failed with 1 × 201 and 19 × 500 (`40P01`, up to 19 s). After ordered advisory locks: 20 of 20 consecutive full integration-suite runs passed (75/75 each), no `40P01` logged; AC-15 tests take 479–988 ms.
 
 **T6c — timezone data in the Linux container (manual check by the user).** Through `docker compose`, a booking at a summer date, `2027-07-06T07:30:00Z` (08:30 London time, BST), returned `201` from the container. Booking needs `TimeZoneInfo.FindSystemTimeZoneById("Europe/London")`, and the BST offset was applied correctly, so the runtime image has working tzdata. No Dockerfile change was needed. Read back: `GET /appointments/01a29325-ec57-7506-8210-f7de08e73c19` returned `200` with `startAt` `2027-07-06T07:30:00+00:00`, `localStartAt` `2027-07-06T08:30:00+01:00`, status `Confirmed`, price `89.00`. The container converts London summer time correctly in both directions (local → UTC on booking, UTC → local on reading).
+
+**T11 — `docs/api/booking.http` against `docker compose` (2026-12-20).** Stack rebuilt with `docker compose up -d --build` (Development, existing demo volume). Every request in the file was run in order by a curl script that reads the file (variables, `# @name book`, `{{book.response.body.$.id}}`) and compares the status with the `# Expect:` comment. 21 requests, 0 mismatches:
+
+| # | Request | Expected | Actual |
+|---|---|---|---|
+| 1 | Availability, Northside, EV battery check, 2027-09-14 (08:00–16:00 listed, incl. 10:00) | 200 | 200 |
+| 2 | Book 10:00 for customer one's EV (Ana, Bay 1) | 201 | 201 |
+| 3 | Read it back | 200 | 200 |
+| 4 | Same start for customer two's EV (Ana busy) | 409 `no_availability` | 409 |
+| 5 | Availability (08:15–11:45 gone) | 200 | 200 |
+| 6 | Cancel | 200 | 200 |
+| 7 | Cancel again | 200 | 200 |
+| 8 | Availability (10:00 back) | 200 | 200 |
+| 9–12 | Invalid JSON; `startAt` without offset; id not a GUID; availability without date | 400 | 400 ×4 |
+| 13–16 | Unknown vehicle; unknown appointment (GET, cancel); unknown dealership (availability) | 404 | 404 ×4 |
+| 17 | `start_in_past` | 422 | 422 |
+| 18 | `off_grid_start_time` | 422 | 422 |
+| 19 | `outside_opening_hours` | 422 | 422 |
+| 20 | `vehicle_type_not_supported` | 422 | 422 |
+| 21 | `service_not_offered` (Riverside, EV) | 422 | 422 |
+
+`422 appointment_in_past` is not a request in the file: it cannot be produced through the API, so the file points to its integration test. Re-run after adding the `code` extension: 21 requests, 0 mismatches; the container's `/openapi/v1.json` lists `code` with all 7 values. The `409` has `alternatives: []` because T10 is not done. `GET /openapi/v1.json` returned `200` from the container.

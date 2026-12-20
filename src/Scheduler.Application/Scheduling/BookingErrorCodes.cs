@@ -10,4 +10,8 @@ public static class BookingErrorCodes
     public const string ServiceNotOffered = "service_not_offered";
     public const string NoAvailability = "no_availability";
     public const string AppointmentInPast = "appointment_in_past";
+
+    /// <summary>Every code above, in error-table order (the OpenAPI "code" enum).</summary>
+    public static readonly IReadOnlyList<string> All =
+        [StartInPast, OffGridStartTime, OutsideOpeningHours, VehicleTypeNotSupported, ServiceNotOffered, NoAvailability, AppointmentInPast];
 }
