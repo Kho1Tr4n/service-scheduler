@@ -74,6 +74,9 @@ Docs (item 5, may be deferred)
 Observability
 - AC-26: Every `POST /appointments` writes exactly one structured log line with at least `outcome` (`booked`, `rejected`, `conflict`, `error`), `errorCode` (empty when booked), and `retries` (number of `23P01` retries). A test captures the logs and checks these fields for a success, a `422` and a `409`.
 
+Concurrency (added 2026-12-20 at the user's request, ADR 0002)
+- AC-27: Each insert attempt runs in its own transaction and takes advisory locks on the bay, then the technician. A booking in progress does not block an insert on a different bay and a different technician; an insert sharing the bay or the technician waits, then gets `23P01`. A `40P01` is not retried (AC-14a unchanged).
+
 Cross-cutting
 - AC-25: All "now" comes from `TimeProvider` (tests use a fake clock); local↔UTC conversion lives in one Application type with its own unit tests, including a DST-observing timezone.
 
@@ -83,6 +86,7 @@ Cross-cutting
 - Application owns all booking logic as plain service classes (`BookingService`, `AvailabilityService`, `AppointmentService`). No MediatR. They return result types (`Success` / `Rejected(code, status)` / `NotFound` / `Conflict(alternatives)`), not exceptions. The API maps each result to an HTTP response.
 - Application defines the data-access ports (`ISchedulingReadStore`, `IAppointmentWriter`). Infrastructure implements them with EF Core. The writer turns PostgreSQL `23P01` into a `SlotTakenException` declared in Application. Every other database exception propagates unchanged and becomes a `500` (AC-14a).
 - **Writer and the DbContext after `23P01`:** `EfAppointmentWriter` takes an `IDbContextFactory<SchedulerDbContext>` and creates a **new, short-lived context for each insert** (`await using var db = factory.CreateDbContext()`). A failed insert leaves its entity in a context that is disposed right away, so the next candidate is inserted from a clean change tracker. The alternative was detaching the failed entity (or `ChangeTracker.Clear()`) on the shared request-scoped context. I rejected it because the fix depends on remembering the cleanup in every catch path, and `Clear()` would also drop entities the read store tracks in that scope. Registration: `AddDbContextFactory` (scoped lifetime) alongside the existing `AddDbContext`, so other code keeps the scoped context.
+- **Advisory locks (ADR 0002, added after T7):** each insert attempt runs in its own transaction and first calls `pg_advisory_xact_lock(1, fold(bayId))`, then `pg_advisory_xact_lock(2, fold(technicianId))`. This stops concurrent inserts deadlocking inside the exclusion-constraint check (`40P01`, found by the T7 test). The constraints stay the guarantee.
 - One type, `DealershipCalendar`, does all local↔UTC conversion: grid check, opening hours, "local day → UTC range", and "local grid slots of a day". Nothing else calls `TimeZoneInfo`. "Now" comes only from an injected `TimeProvider` (`TimeProvider.System` in the API, `FakeTimeProvider` in tests).
 - Booking flow (`BookingService.BookAsync`):
   1. Load the dealership, vehicle and service type → `NotFound` if any is missing.
@@ -132,17 +136,34 @@ Cross-cutting
 - [x] T5: Infrastructure read store + writer (new context per insert) with `23P01` translation. Integration tests on the real writer: (a) a real overlap raises `SlotTakenException`; (b) **the same writer instance** then inserts a free slot and succeeds, and exactly one row exists for it; (c) a non-`23P01` error is not turned into `SlotTakenException` (AC-14, AC-14a)
   - Red step: with a writer that reused one context, test (b) failed with `23P01 no_bay_overlap` on the free pair (stale entity resent); it passes with a context per insert.
   - Deviations: the shared `TestDealership` helper now also links both technicians to the skill and the service type to the vehicle type, and exposes `DealershipId`, `SkillId` and `VehicleTypeId` (Feature 01 tests still pass). Added 3 read-store integration tests (dealership, active and skill filters; half-open overlap; cancelled excluded). DI registration of the ports and `AddDbContextFactory` is not exercised by any test until T6.
-- [ ] T6: API `POST /appointments` + `GET /appointments/{id}`: ProblemDetails mapping, `TimeProvider`; integration tests for every error-table row for booking, plus cross-dealership and inactive/unskilled not assigned (AC-1–AC-13, AC-16)
-- [ ] T6b: `BookingAttempt` log line (one per POST, incl. malformed body) with the id-only field list; capturing logger provider; tests for success, `422` and `409` fields and for the absence of customer name/phone/email (AC-26)
+- [x] T6: API `POST /appointments` + `GET /appointments/{id}`: ProblemDetails mapping, `TimeProvider`; integration tests for every error-table row for booking, plus cross-dealership and inactive/unskilled not assigned (AC-1–AC-13, AC-16)
+  - Notes: `AppointmentService` (GET) and `GetDealershipOfBayAsync` on the read store added so responses can show dealership-local times; `BookingResult.Booked` now also carries the dealership. Services are registered in `Program.cs` (no `Application/DependencyInjection.cs`, which would need a DI package in Application). `ApiFactory` gained optional fake clock, log sink and service overrides. Malformed GET id returns 400 (the route takes a string). Red step: all 29 new tests failed with 404 (no endpoints).
+- [x] T6b: `BookingAttempt` log line (one per POST, incl. malformed body) with the id-only field list; capturing logger provider; tests for success, `422` and `409` fields and for the absence of customer name/phone/email (AC-26)
+  - Red step: 6 tests failed (no log entry). Extra test `BookingErrorTests` (writer throws a non-23P01 error → 500 ProblemDetails, writer called once, one `error` log line with ids): written after a bug was found in review of my own code (the error line had no ids); confirmed red by removing the fix.
 - [ ] T6c: Smoke check in the Linux container: `docker compose up`, book one demo appointment (Europe/London dealership) and read it back; on `TimeZoneNotFoundException`, add `tzdata` to the runtime stage of the Dockerfile and repeat (AC-1, AC-25)
-- [ ] T7: Concurrency test: 20 requests from a barrier → 1×201, 19×409, 1 row, ≥ 1 logged `23P01` retry (AC-15)
+  - POST done manually by the user (201, see Verification); no Dockerfile change needed. **Read back (GET) still to be run by the user.**
+- [x] T7: Concurrency tests: 20 requests held at a barrier after the availability read → 1×201, 19×409, 1 row, exactly 19 logged `23P01` retries; plus 20 requests released at once → 1×201, 19×409, 1 row (AC-15). Advisory locks against deadlocks, ADR 0002 (AC-27)
+  - First attempt (release at once only): passed 5/5 alone, but failed 8/8 in the full suite on the 23P01 assertion. Every loser was rejected by the availability read, so the constraint was never exercised; outcomes (1×201, 19×409, 1 row) held every time.
+  - Decision (user, option 1 with changes): two tests in `Api/BookingConcurrencyTests.cs`.
+    - `AC15_TwentyRequestsAllPastTheAvailabilityRead_...`: a test-only `ISchedulingReadStore` wrapper (registered via `ConfigureTestServices`; no production change) holds each request after its availability read until all 20 have read, with a 10 s timeout. Asserts all 20 arrived (clear failure message otherwise), 1×201, 19×409, 1 row, and exactly 19 logged `23P01` retries.
+    - `AC15_TwentyParallelRequestsReleasedAtOnce_...`: no wrapper; asserts only 1×201, 19×409, 1 row.
+  - Checks: full integration suite 5/5 green. Timeout path forced (barrier expecting 21): fails after the wait with "Only 20 of 20 requests reached the availability read within 10 s…", does not hang.
+  - **Reopened (user found a flaky failure).** Diagnostics added: on a wrong outcome the test prints every status and body plus errors the API logged. 12 full-suite runs: 10 green, 2 red (run 3: barrier test; run 12: release-at-once test). Both red runs: 1×201 and 19×500, each 500 a PostgreSQL `40P01 deadlock detected` "while checking exclusion constraint" on `appointment`; inserts failed after 1, 2, … 19 s (one victim per `deadlock_timeout` = 1 s). No pool or connection timeouts, so the connection-exhaustion guess is ruled out. Invariant held (1 row).
+  - Fix (user decision: option 1 only, ADR 0002): `EfAppointmentWriter` runs each insert in its own transaction and takes `pg_advisory_xact_lock` on the bay, then the technician, in separate key namespaces. `40P01` is still not retried. New `Scheduling/AdvisoryLockTests.cs` (AC-27, 5 tests). Red step: the two shared-resource tests failed without the locks ("never waited for an advisory lock"); the different-resources test passes with or without locks, so it proves only that unrelated bookings share no lock.
+  - Result: 20 consecutive full integration-suite runs, 75/75 passed each time, no `40P01` in any output. AC-15 durations over those runs: barrier test 670–988 ms, release-at-once test 479–826 ms (the failing runs before the fix took up to 19 s).
 - [ ] T8: Cancel: service unit tests + endpoint + integration tests (re-book after cancel, already cancelled, in past, 404) (AC-17, AC-18, AC-19)
 - [ ] T9: Availability: service unit tests + endpoint + integration tests (AC-20, AC-21)
 - [ ] T10: Alternatives in `409` (unit + integration) (AC-22) — *deferrable*
 - [ ] T11: OpenAPI in Development + `docs/api/booking.http` covering every endpoint and error row with demo ids; design doc §6 and ADR 0001 note (AC-23, AC-24) — *deferrable*
 
-AC coverage check: AC-1–AC-14a in T2–T6; AC-15 in T7; AC-16 in T6; AC-17–AC-19 in T8; AC-20–AC-21 in T9; AC-22 in T10; AC-23–AC-24 in T11; AC-25 in T1 (and every service test uses `FakeTimeProvider`); AC-26 in T6b.
+AC coverage check: AC-1–AC-14a in T2–T6; AC-15 in T7; AC-16 in T6; AC-17–AC-19 in T8; AC-20–AC-21 in T9; AC-22 in T10; AC-23–AC-24 in T11; AC-25 in T1 (and every service test uses `FakeTimeProvider`); AC-26 in T6b; AC-27 in T7.
 
 ## Verification
 
-_Filled in at the end._
+_In progress; completed at the end._
+
+**Availability check alone is not enough (2026-12-20).** The release-at-once concurrency test was run once with both exclusion constraints (`no_bay_overlap`, `no_technician_overlap`) dropped in the throwaway test container: **20 × 201**, i.e. twenty overlapping bookings for one bay and one technician. With the constraints in place the same test gives 1 × 201 and 19 × 409. This is the evidence for ADR 0001: the application's availability check cannot prevent double-booking under concurrency; the database constraints do.
+
+**Deadlock fix (ADR 0002), 2026-12-20.** Before: 2 of 12 full-suite runs failed with 1 × 201 and 19 × 500 (`40P01`, up to 19 s). After ordered advisory locks: 20 of 20 consecutive full integration-suite runs passed (75/75 each), no `40P01` logged; AC-15 tests take 479–988 ms.
+
+**T6c — timezone data in the Linux container (manual check by the user).** Through `docker compose`, a booking at a summer date, `2027-07-06T07:30:00Z` (08:30 London time, BST), returned `201` from the container. Booking needs `TimeZoneInfo.FindSystemTimeZoneById("Europe/London")`, and the BST offset was applied correctly, so the runtime image has working tzdata. No Dockerfile change was needed. The read back (`GET /appointments/{id}`) is still to be run by the user.

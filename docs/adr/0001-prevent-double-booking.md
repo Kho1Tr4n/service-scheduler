@@ -85,4 +85,6 @@ Integration tests in `tests/Scheduler.IntegrationTests/Persistence/` (Feature 01
 - Control case: overlapping appointments on different bays and different technicians both succeed (AC-7).
 - The schema test checks that both constraints exist on `appointment` (AC-2), so a later migration that drops them fails the build.
 
-Still to come (Feature 02): a concurrency test where N parallel booking requests for one available bay and technician produce exactly one confirmed booking, and the translation of `23P01` into a retry or `409`.
+Feature 02 (`tests/Scheduler.IntegrationTests/Api/BookingConcurrencyTests.cs`): 20 parallel booking requests for one free bay and technician give exactly one `201` and nineteen `409`; with a test-only barrier after the availability read, all 19 losers are stopped by `23P01`. Run once with both constraints dropped, the same test gave 20 × `201`.
+
+Under high contention, concurrent inserts can deadlock (`40P01`) inside the constraint check itself. [ADR 0002](0002-advisory-locks-against-constraint-deadlocks.md) adds ordered advisory locks in front of the insert to prevent this; the constraints in this ADR remain the guarantee.
