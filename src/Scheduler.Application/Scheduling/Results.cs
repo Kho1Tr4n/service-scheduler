@@ -25,3 +25,16 @@ public abstract record BookingResult
 
 /// <summary>An appointment with the dealership it belongs to (derived from its bay), for local-time display.</summary>
 public sealed record AppointmentView(Appointment Appointment, Dealership Dealership);
+
+/// <summary>Outcome of a cancel. The API maps each case to an HTTP status.</summary>
+public abstract record CancelResult
+{
+    /// <summary>Cancelled now, or already cancelled before: the current state either way (200).</summary>
+    /// <param name="WasAlreadyCancelled">True when it was cancelled before this request (incl. a concurrent cancel).</param>
+    public sealed record Cancelled(AppointmentView View, bool WasAlreadyCancelled = false) : CancelResult;
+
+    public sealed record NotFound(Guid Id) : CancelResult;
+
+    /// <summary>A rule failed (422), e.g. <see cref="BookingErrorCodes.AppointmentInPast"/>.</summary>
+    public sealed record Rejected(string Code) : CancelResult;
+}

@@ -64,6 +64,42 @@ public class EfAppointmentWriterTests(PostgresFixture db)
     }
 
     [Fact]
+    public async Task AC17_Cancel_ConfirmedAppointment_SetsStatusAndTimeOnce()
+    {
+        var d = await CreateAsync(db);
+        var a = d.Appointment(d.BayA, d.TechnicianA, Monday0900);
+        var writer = NewWriter();
+        await writer.InsertAsync(a, default);
+        var first = Monday0900.AddHours(-2);
+
+        Assert.True(await writer.CancelAsync(a.Id, first, default));
+        Assert.False(await writer.CancelAsync(a.Id, first.AddMinutes(5), default)); // not Confirmed any more
+
+        await using var check = db.CreateDbContext();
+        var stored = await check.Appointments.FindAsync(a.Id);
+        Assert.Equal(AppointmentStatus.Cancelled, stored!.Status);
+        Assert.Equal(first, stored.CancelledAt);
+    }
+
+    [Theory]
+    [InlineData(0)]   // start exactly at now: started (start_at <= now)
+    [InlineData(15)]  // in progress
+    public async Task AC19_Cancel_StartedAppointment_IsRefusedByTheDatabase(int minutesAfterStart)
+    {
+        var d = await CreateAsync(db);
+        var a = d.Appointment(d.BayA, d.TechnicianA, Monday0900);
+        var writer = NewWriter();
+        await writer.InsertAsync(a, default);
+
+        Assert.False(await writer.CancelAsync(a.Id, Monday0900.AddMinutes(minutesAfterStart), default));
+
+        await using var check = db.CreateDbContext();
+        var stored = await check.Appointments.FindAsync(a.Id);
+        Assert.Equal(AppointmentStatus.Confirmed, stored!.Status);
+        Assert.Null(stored.CancelledAt);
+    }
+
+    [Fact]
     public async Task AC14a_NonExclusionDatabaseError_IsNotTranslatedToSlotTaken()
     {
         var d = await CreateAsync(db);

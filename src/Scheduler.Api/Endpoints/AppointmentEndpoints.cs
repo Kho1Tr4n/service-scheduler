@@ -24,6 +24,49 @@ public static class AppointmentEndpoints
             .Produces<AppointmentResponse>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound);
+
+        app.MapPost("/appointments/{id}/cancel", CancelAsync)
+            .Produces<AppointmentResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
+    }
+
+    /// <summary>Writes exactly one CancelAttempt log line per request, whatever the outcome (AC-28).</summary>
+    private static async Task<IResult> CancelAsync(string id, AppointmentService appointments, TimeProvider clock,
+        ILoggerFactory loggers, CancellationToken ct)
+    {
+        var logger = loggers.CreateLogger("Scheduler.Api.Cancel");
+        var started = clock.GetTimestamp();
+        long Elapsed() => (long)clock.GetElapsedTime(started).TotalMilliseconds;
+
+        if (!Guid.TryParse(id, out var appointmentId))
+        {
+            CancelLog.Write(logger, null, "rejected", "invalid_request", Elapsed());
+            return Problems.BadRequest(["id must be a GUID."]);
+        }
+
+        CancelResult result;
+        try
+        {
+            result = await appointments.CancelAsync(appointmentId, ct);
+        }
+        catch (Exception)
+        {
+            CancelLog.Write(logger, appointmentId, "error", "internal_error", Elapsed());
+            throw; // the exception handler turns it into a 500 ProblemDetails
+        }
+
+        var (response, outcome, code) = result switch
+        {
+            CancelResult.Cancelled c => (Results.Ok(AppointmentResponse.From(c.View)),
+                c.WasAlreadyCancelled ? "already_cancelled" : "cancelled", ""),
+            CancelResult.NotFound n => (Problems.NotFound("appointment", n.Id), "rejected", "not_found"),
+            CancelResult.Rejected r => (Problems.Unprocessable(r.Code), "rejected", r.Code),
+            var other => throw new InvalidOperationException($"Unhandled cancel result {other.GetType().Name}."),
+        };
+        CancelLog.Write(logger, appointmentId, outcome, code, Elapsed());
+        return response;
     }
 
     /// <summary>Writes exactly one BookingAttempt log line per request, whatever the outcome (AC-26).</summary>

@@ -49,6 +49,18 @@ public sealed class FakeWriter : IAppointmentWriter
     public List<Appointment> Attempts { get; } = [];
     public List<Appointment> Inserted { get; } = [];
     public Func<Appointment, int, Exception?> OnInsert { get; set; } = (_, _) => null;
+    public List<(Guid Id, DateTimeOffset At)> Cancels { get; } = [];
+
+    /// <summary>Result of <see cref="CancelAsync"/>; false simulates a concurrent cancel that won.</summary>
+    public bool CancelSucceeds { get; set; } = true;
+    public Action OnCancelFailed { get; set; } = () => { };
+
+    public Task<bool> CancelAsync(Guid appointmentId, DateTimeOffset cancelledAt, CancellationToken ct)
+    {
+        Cancels.Add((appointmentId, cancelledAt));
+        if (!CancelSucceeds) OnCancelFailed();
+        return Task.FromResult(CancelSucceeds);
+    }
 
     public Task InsertAsync(Appointment appointment, CancellationToken ct)
     {

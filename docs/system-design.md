@@ -14,7 +14,7 @@ _TODO_
 - Customers and vehicles are also seeded; there is no API to create them.
 - Opening hours are the same every day; closed days are future work.
 - The 15-minute grid is aligned to the dealership's local time (:00, :15, :30, :45), and opening and closing times are on the grid.
-- An appointment is in the past once it has started (`start_at < now`). An in-progress appointment cannot be cancelled, because the vehicle is still in the bay.
+- An appointment has started once `start_at <= now`: the interval is half-open `[start_at, end_at)`, so the start instant belongs to the appointment. The same rule applies to booking (a start at or before now is `start_in_past`) and to cancelling. An appointment that has started cannot be cancelled, because the vehicle is in the bay.
 - A single currency is used for all prices.
 - Appointment statuses `Completed` and `NoShow` are out of scope.
 
@@ -42,13 +42,13 @@ Every error is an RFC 7807 ProblemDetails response with a machine-readable `code
 |---|---|---|
 | `400` | | Malformed request (missing or unparseable fields) |
 | `404` | | Unknown id (dealership, vehicle, service type, appointment) |
-| `422` | `start_in_past` | Booking start time is in the past |
+| `422` | `start_in_past` | Booking start time is not in the future (`start_at <= now`) |
 | `422` | `off_grid_start_time` | Start time is not on the 15-minute grid |
 | `422` | `outside_opening_hours` | `[start_at, end_at)` is not inside the dealership's opening hours |
 | `422` | `vehicle_type_not_supported` | The vehicle's type is not supported by the service type |
 | `422` | `service_not_offered` | The dealership has no active technician with the required skill |
 | `409` | `no_availability` | No free bay and technician pair at the requested start; includes up to 3 alternative start times |
-| `422` | `appointment_in_past` | Cancelling an appointment that has already started (`start_at < now`) |
+| `422` | `appointment_in_past` | Cancelling an appointment that has already started (`start_at <= now`) |
 
 Checks run in a fixed order and only the first failure is returned: `400`, then `404`, then the `422` rules in the order of the table, then `409`.
 

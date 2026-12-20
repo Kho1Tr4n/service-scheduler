@@ -21,6 +21,9 @@ public class BookingErrorTests(PostgresFixture db)
             Interlocked.Increment(ref Calls);
             throw new InvalidOperationException("simulated database failure");
         }
+
+        public Task<bool> CancelAsync(Guid appointmentId, DateTimeOffset cancelledAt, CancellationToken ct) =>
+            throw new InvalidOperationException("simulated database failure");
     }
 
     [Fact]

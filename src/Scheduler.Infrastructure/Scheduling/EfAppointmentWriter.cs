@@ -40,4 +40,21 @@ public sealed class EfAppointmentWriter(IDbContextFactory<SchedulerDbContext> fa
             throw new SlotTakenException(pg.ConstraintName, e);
         }
     }
+
+    /// <summary>
+    /// One conditional UPDATE. "status = Confirmed" makes a concurrent second cancel change nothing (the first
+    /// cancelled_at is kept). "start_at > now" is defense in depth: the writer refuses a started appointment even
+    /// if a caller skips the service check or a future change moves start_at. No advisory locks: cancelling only
+    /// frees a slot (ADR 0002).
+    /// </summary>
+    public async Task<bool> CancelAsync(Guid appointmentId, DateTimeOffset cancelledAt, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var changed = await db.Appointments
+            .Where(a => a.Id == appointmentId && a.Status == AppointmentStatus.Confirmed && a.StartAt > cancelledAt)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.Status, AppointmentStatus.Cancelled)
+                .SetProperty(a => a.CancelledAt, cancelledAt), ct);
+        return changed == 1;
+    }
 }

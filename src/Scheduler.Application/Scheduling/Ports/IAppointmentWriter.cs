@@ -11,4 +11,12 @@ public interface IAppointmentWriter
     /// The writer must be usable again after a <see cref="SlotTakenException"/>.
     /// </summary>
     Task InsertAsync(Appointment appointment, CancellationToken ct);
+
+    /// <summary>
+    /// Sets a Confirmed appointment to Cancelled at <paramref name="cancelledAt"/>. Returns false if nothing changed:
+    /// it was not Confirmed any more (a concurrent cancel won), or, as defense in depth, it has started
+    /// (start_at &lt;= <paramref name="cancelledAt"/>) even though the caller is expected to have checked that.
+    /// Cancelling only frees the slot, so it needs no locks (ADR 0002).
+    /// </summary>
+    Task<bool> CancelAsync(Guid appointmentId, DateTimeOffset cancelledAt, CancellationToken ct);
 }
