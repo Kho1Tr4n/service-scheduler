@@ -1,6 +1,6 @@
 # 02 — Booking API
 
-Status: Spec draft <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
+Status: Spec approved <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
 
 ## Spec
 
@@ -79,11 +79,60 @@ Cross-cutting
 
 ## Plan
 
-_Not started — waits for Spec approval._
+**Approach:**
+- Application owns all booking logic as plain service classes (`BookingService`, `AvailabilityService`, `AppointmentService`). No MediatR. They return result types (`Success` / `Rejected(code, status)` / `NotFound` / `Conflict(alternatives)`), not exceptions. The API maps each result to an HTTP response.
+- Application defines the data-access ports (`ISchedulingReadStore`, `IAppointmentWriter`). Infrastructure implements them with EF Core. The writer turns PostgreSQL `23P01` into a `SlotTakenException` declared in Application. Every other database exception propagates unchanged and becomes a `500` (AC-14a).
+- **Writer and the DbContext after `23P01`:** `EfAppointmentWriter` takes an `IDbContextFactory<SchedulerDbContext>` and creates a **new, short-lived context for each insert** (`await using var db = factory.CreateDbContext()`). A failed insert leaves its entity in a context that is disposed right away, so the next candidate is inserted from a clean change tracker. The alternative was detaching the failed entity (or `ChangeTracker.Clear()`) on the shared request-scoped context. I rejected it because the fix depends on remembering the cleanup in every catch path, and `Clear()` would also drop entities the read store tracks in that scope. Registration: `AddDbContextFactory` (scoped lifetime) alongside the existing `AddDbContext`, so other code keeps the scoped context.
+- One type, `DealershipCalendar`, does all local↔UTC conversion: grid check, opening hours, "local day → UTC range", and "local grid slots of a day". Nothing else calls `TimeZoneInfo`. "Now" comes only from an injected `TimeProvider` (`TimeProvider.System` in the API, `FakeTimeProvider` in tests).
+- Booking flow (`BookingService.BookAsync`):
+  1. Load the dealership, vehicle and service type → `NotFound` if any is missing.
+  2. Rules in table order: past → grid → opening hours → vehicle type → skill offered.
+  3. Load active bays and active skilled technicians of *this* dealership. Then load the non-cancelled appointments that overlap `[start, end)` for those resources, and the technicians' booked minutes for that local day.
+  4. Build candidates with `CandidateRanker`, a pure function: technicians ordered by (booked minutes, id), with bays in id order inside each technician, skipping known-busy resources.
+  5. Insert the candidates in order. On `SlotTakenException`, log a warning (`BookingSlotTakenRetry`, EventId 2001) and try the next one, up to 5 attempts.
+  6. If nothing succeeds → `Conflict`, with alternatives from `AvailabilityService` (searching from start + 15 min, up to start + 7 days, at most 3).
+- Dealership pairing (AC-12) holds by construction: bays and technicians are queried by the requested `dealershipId`. Two tests back this up. In the ranker unit test, the read store fakes resources from another dealership and they are never selected. In an integration test, a second dealership has free resources and the first dealership is full, so the result is `409`, not a cross-dealership pair.
+- Availability: for each local grid slot of the day, the slot is free if it is in the future, inside opening hours, and has at least one free bay and at least one free skilled technician. It uses a single query for that day's appointments and computes in memory.
+- Cancel: an already-cancelled appointment → current state. Otherwise `start_at < now` → `422 appointment_in_past`; otherwise status becomes `Cancelled` and `cancelled_at` is set to now. The constraint's `WHERE status <> 'Cancelled'` frees the slot.
+- Logging (AC-26): the `POST /appointments` endpoint reads and deserializes the body itself, so a malformed body is also a result the endpoint handles. It then writes exactly one line, `BookingAttempt` (EventId 2000, Information; Error for `outcome=error`), with these fields only: `outcome`, `errorCode`, `retries`, `dealershipId`, `vehicleId`, `serviceTypeId`, `startAt`, `appointmentId`, `bayId`, `technicianId`, `elapsedMs`. Ids and times only: **no customer name, phone, email, VIN or plate**. The handler never loads the customer, and a test asserts that the seeded customer's name, phone and email do not appear in any captured log entry.
+- OpenAPI: `Microsoft.AspNetCore.OpenApi` (`AddOpenApi` / `MapOpenApi`), mapped in Development only. Errors use `AddProblemDetails()` with a `code` extension.
+
+**Affected layers and files:**
+- Domain: no change (entities already exist). Possibly `BookingErrorCodes` constants. Domain stays framework-free, and the existing architecture test guards it.
+- Application: `Scheduling/DealershipCalendar.cs`, `CandidateRanker.cs`, `BookingService.cs`, `AvailabilityService.cs`, `AppointmentService.cs`, `Results.cs`, `Ports/ISchedulingReadStore.cs`, `Ports/IAppointmentWriter.cs`, `SlotTakenException.cs`, `DependencyInjection.cs`. Gains a package reference to `Microsoft.Extensions.Logging.Abstractions` (allowed outside Domain).
+- Infrastructure: `Scheduling/EfSchedulingReadStore.cs`, `EfAppointmentWriter.cs` (a new context per insert from `IDbContextFactory`; the `23P01` translation, checking `PostgresException.SqlState`); registration in `DependencyInjection.cs` (adds `AddDbContextFactory`).
+- Api: `Endpoints/AppointmentEndpoints.cs`, `Endpoints/AvailabilityEndpoints.cs`, `Contracts/*.cs` (request/response DTOs), `ProblemResults.cs` (result → ProblemDetails), `BookingLog.cs` (LoggerMessage source-generated). `Program.cs` gets `TimeProvider.System`, `AddProblemDetails`, `AddOpenApi` and the endpoint mapping.
+- Tests: UnitTests gains a `Microsoft.Extensions.TimeProvider.Testing` reference, plus `Scheduling/*Tests.cs` with fake ports. IntegrationTests gets `Api/BookingApiTests.cs`, `Api/CancelApiTests.cs`, `Api/AvailabilityApiTests.cs`, `Api/BookingConcurrencyTests.cs`, `Api/BookingLogTests.cs`, a capturing `ILoggerProvider`, and a fake clock injected through `ApiFactory`.
+- Docs: `docs/api/booking.http`, a short "Booking flow" in `docs/system-design.md` §6, and the "Still to come" note in ADR 0001 updated to point at the new tests.
+
+**Data / schema changes:** none. No migration. The `no_bay_overlap` and `no_technician_overlap` exclusion constraints from ADR 0001 are untouched and stay the only guarantee of the invariant. The existing `SchemaTests` keep failing the build if they disappear. Booking still inserts directly, so the constraint is the final check on every write. Cancel is an `UPDATE` of status only, so no constraint is relaxed.
+
+**Risks:**
+- **AC-15 might not hit `23P01`.** We release all requests at once from a barrier, but scheduling can still serialize them, so the "≥ 1 retry" assertion could occasionally fail. Default (you did not pick an option; this was my recommendation): no test-only delay hook. If the test turns out flaky, I'll report it rather than retry it silently, and we decide then.
+- **DST.** Local grid times that don't exist in the gap are skipped. Ambiguous times in the overlap are listed for both offsets, since both are real instants. Unit tests cover this using `Europe/London` on the last Sunday of March and October. (Demo opening hours don't include 01:00–02:00, so in practice this only matters for the calendar logic.)
+- **Stale change tracker after `23P01`.** If the writer reused one context, the failed entity would be sent again on every retry, and we would return a wrong `409` while a slot is still free. Fake-based unit tests and AC-15 (one free pair) cannot catch this. Mitigated by a new context per insert, and proven by the T5 integration test on the real writer.
+- **Ranking under contention** is best effort (see Assumptions). Two winners racing for the same technician just cause a retry onto the next candidate.
+- **Performance.** Alternatives search scans up to 7 days in memory, one query per day. That's acceptable for this size; noted for the design doc's future work.
+- **Logging PII.** Mitigated by logging only explicit id fields, plus the AC-26 absence test.
+
+**Applicable ADRs:** ADR 0001 (exclusion constraints are the guarantee, retry on `23P01` with a bounded number of attempts, `409` with alternatives). No new ADR: there is no MediatR or new infrastructure, and the retry limit of 5 is recorded here.
 
 ## Tasks
 
-_Not started._
+- [ ] T1: `DealershipCalendar`: grid, opening hours, local day ↔ UTC, DST cases; add the `TimeProvider` testing package (AC-5, AC-6, AC-25)
+- [ ] T2: Ports, result types, `CandidateRanker`: active only, skill filter, rank by minutes then id, same-dealership only (AC-10, AC-11, AC-12)
+- [ ] T3: `BookingService` rule order and checks with fake ports: 404s, `start_in_past`, grid, hours, vehicle type, `service_not_offered`, first failure wins incl. past+off-grid case, price copied (AC-1, AC-3–AC-9)
+- [ ] T4: `BookingService` insert loop: retry only on `SlotTakenException`, limit 5, other errors propagate, `409` when exhausted, retry warning log (AC-13, AC-14, AC-14a)
+- [ ] T5: Infrastructure read store + writer (new context per insert) with `23P01` translation. Integration tests on the real writer: (a) a real overlap raises `SlotTakenException`; (b) **the same writer instance** then inserts a free slot and succeeds, and exactly one row exists for it; (c) a non-`23P01` error is not turned into `SlotTakenException` (AC-14, AC-14a)
+- [ ] T6: API `POST /appointments` + `GET /appointments/{id}`: ProblemDetails mapping, `TimeProvider`; integration tests for every error-table row for booking, plus cross-dealership and inactive/unskilled not assigned (AC-1–AC-13, AC-16)
+- [ ] T6b: `BookingAttempt` log line (one per POST, incl. malformed body) with the id-only field list; capturing logger provider; tests for success, `422` and `409` fields and for the absence of customer name/phone/email (AC-26)
+- [ ] T7: Concurrency test: 20 requests from a barrier → 1×201, 19×409, 1 row, ≥ 1 logged `23P01` retry (AC-15)
+- [ ] T8: Cancel: service unit tests + endpoint + integration tests (re-book after cancel, already cancelled, in past, 404) (AC-17, AC-18, AC-19)
+- [ ] T9: Availability: service unit tests + endpoint + integration tests (AC-20, AC-21)
+- [ ] T10: Alternatives in `409` (unit + integration) (AC-22) — *deferrable*
+- [ ] T11: OpenAPI in Development + `docs/api/booking.http` covering every endpoint and error row with demo ids; design doc §6 and ADR 0001 note (AC-23, AC-24) — *deferrable*
+
+AC coverage check: AC-1–AC-14a in T2–T6; AC-15 in T7; AC-16 in T6; AC-17–AC-19 in T8; AC-20–AC-21 in T9; AC-22 in T10; AC-23–AC-24 in T11; AC-25 in T1 (and every service test uses `FakeTimeProvider`); AC-26 in T6b.
 
 ## Verification
 
