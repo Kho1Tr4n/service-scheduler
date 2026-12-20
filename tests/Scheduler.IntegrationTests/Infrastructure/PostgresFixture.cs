@@ -24,6 +24,17 @@ public sealed class PostgresFixture : IAsyncLifetime
     public SchedulerDbContext CreateDbContext() =>
         new(SchedulerDbContextOptions.Configure(new DbContextOptionsBuilder<SchedulerDbContext>(), ConnectionString).Options);
 
+    /// <summary>Creates an empty database in the same container and returns its connection string.</summary>
+    public async Task<string> CreateEmptyDatabaseAsync()
+    {
+        var name = "t_" + Guid.NewGuid().ToString("N");
+        await using (var connection = await OpenConnectionAsync())
+        await using (var command = new NpgsqlCommand($"CREATE DATABASE {name}", connection))
+            await command.ExecuteNonQueryAsync();
+
+        return new NpgsqlConnectionStringBuilder(ConnectionString) { Database = name }.ConnectionString;
+    }
+
     public async Task<NpgsqlConnection> OpenConnectionAsync()
     {
         var connection = new NpgsqlConnection(ConnectionString);

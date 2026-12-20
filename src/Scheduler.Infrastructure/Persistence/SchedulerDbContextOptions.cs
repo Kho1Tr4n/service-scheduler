@@ -4,9 +4,11 @@ namespace Scheduler.Infrastructure.Persistence;
 
 public static class SchedulerDbContextOptions
 {
-    public static DbContextOptionsBuilder<SchedulerDbContext> Configure(
-        DbContextOptionsBuilder<SchedulerDbContext> builder, string connectionString) =>
-        builder
-            .UseNpgsql(connectionString)
-            .UseSnakeCaseNamingConvention();
+    /// <summary>The one place that configures the provider, so the API, `dotnet ef` and tests build the same model.</summary>
+    public static TBuilder Configure<TBuilder>(TBuilder builder, string connectionString)
+        where TBuilder : DbContextOptionsBuilder
+    {
+        builder.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+        return builder;
+    }
 }
