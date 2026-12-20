@@ -47,6 +47,9 @@ public sealed class EfSchedulingReadStore(SchedulerDbContext db) : ISchedulingRe
                 && (bayIds.Contains(a.BayId) || technicianIds.Contains(a.TechnicianId)))
             .ToListAsync(ct);
 
+    public Task<Dealership?> GetDealershipOfBayAsync(Guid bayId, CancellationToken ct) =>
+        db.Dealerships.AsNoTracking().FirstOrDefaultAsync(d => db.Bays.Any(b => b.Id == bayId && b.DealershipId == d.Id), ct);
+
     public Task<Appointment?> GetAppointmentAsync(Guid id, CancellationToken ct) =>
         db.Appointments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
 }

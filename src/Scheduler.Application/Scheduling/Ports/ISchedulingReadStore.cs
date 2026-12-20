@@ -25,4 +25,7 @@ public interface ISchedulingReadStore
         DateTimeOffset from, DateTimeOffset to, CancellationToken ct);
 
     Task<Appointment?> GetAppointmentAsync(Guid id, CancellationToken ct);
+
+    /// <summary>The dealership that owns the bay.</summary>
+    Task<Dealership?> GetDealershipOfBayAsync(Guid bayId, CancellationToken ct);
 }

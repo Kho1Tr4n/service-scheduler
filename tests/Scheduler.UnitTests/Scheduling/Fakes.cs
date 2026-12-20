@@ -38,6 +38,9 @@ public sealed class FakeReadStore : ISchedulingReadStore
             .ToList());
 
     public Task<Appointment?> GetAppointmentAsync(Guid id, CancellationToken ct) => Task.FromResult(Appointments.FirstOrDefault(x => x.Id == id));
+
+    public Task<Dealership?> GetDealershipOfBayAsync(Guid bayId, CancellationToken ct) =>
+        Task.FromResult(Dealerships.FirstOrDefault(d => Bays.Any(b => b.Id == bayId && b.DealershipId == d.Id)));
 }
 
 /// <summary>Records inserts; <see cref="OnInsert"/> can throw to simulate the database.</summary>

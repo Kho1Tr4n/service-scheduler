@@ -34,6 +34,19 @@ public class EfAppointmentWriterTests(PostgresFixture db)
     }
 
     [Fact]
+    public async Task AC14_OverlappingInsertForSameTechnician_ThrowsSlotTakenWithTechnicianConstraintName()
+    {
+        var d = await CreateAsync(db);
+        var writer = NewWriter();
+        await writer.InsertAsync(d.Appointment(d.BayA, d.TechnicianA, Monday0900), default);
+
+        var e = await Assert.ThrowsAsync<SlotTakenException>(() =>
+            writer.InsertAsync(d.Appointment(d.BayB, d.TechnicianA, Monday0900.AddMinutes(30)), default));
+
+        Assert.Equal(ExclusionConstraints.Technician, e.ConstraintName); // the constants must match the migration
+    }
+
+    [Fact]
     public async Task AC14_SameWriterAfterSlotTaken_InsertsTheNextFreeCandidate()
     {
         var d = await CreateAsync(db);

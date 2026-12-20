@@ -77,7 +77,7 @@ public sealed partial class BookingService(
             try
             {
                 await writer.InsertAsync(appointment, ct);
-                return new BookingResult.Booked(appointment) { Retries = retries };
+                return new BookingResult.Booked(appointment, dealership) { Retries = retries };
             }
             catch (SlotTakenException e)
             {

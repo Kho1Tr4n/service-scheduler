@@ -10,7 +10,8 @@ public abstract record BookingResult
     /// <summary>Number of inserts rejected with 23P01 before the final outcome.</summary>
     public int Retries { get; init; }
 
-    public sealed record Booked(Appointment Appointment) : BookingResult;
+    /// <summary>Booked; <paramref name="Dealership"/> is the one the bay and technician belong to (for local times).</summary>
+    public sealed record Booked(Appointment Appointment, Dealership Dealership) : BookingResult;
 
     /// <summary>Unknown id; <paramref name="Resource"/> is e.g. "dealership".</summary>
     public sealed record NotFound(string Resource, Guid Id) : BookingResult;
@@ -21,3 +22,6 @@ public abstract record BookingResult
     /// <summary>No free bay and technician pair (409 no_availability).</summary>
     public sealed record Conflict(IReadOnlyList<DateTimeOffset> Alternatives) : BookingResult;
 }
+
+/// <summary>An appointment with the dealership it belongs to (derived from its bay), for local-time display.</summary>
+public sealed record AppointmentView(Appointment Appointment, Dealership Dealership);
