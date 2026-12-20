@@ -1,4 +1,4 @@
-using System.Reflection;
+using Scheduler.Domain;
 
 namespace Scheduler.UnitTests.Architecture;
 
@@ -9,7 +9,7 @@ public class DomainDependencyTests
     [Fact]
     public void AC1_DomainAssembly_ReferencesNoFrameworkOrThirdPartyAssemblies()
     {
-        var domain = Assembly.Load("Scheduler.Domain");
+        var domain = typeof(Appointment).Assembly;
 
         var disallowed = domain.GetReferencedAssemblies()
             .Select(a => a.Name!)
