@@ -88,7 +88,7 @@ Status: In progress <!-- Spec draft → Spec approved → Plan approved → In p
 - [x] T1: Create solution, 6 projects, references (Api → Application, Infrastructure; Infrastructure → Application → Domain; tests → as needed), `Directory.Build.props`. Unit test: Domain assembly references no `Microsoft.*`/third-party assemblies. (AC-1)
 - [x] T2: Domain entities, `SchedulerDbContext`, Fluent configurations, `InitialSchema` migration (tables, CHECK constraints, `btree_gist`, no exclusion constraints yet). `PostgresFixture`. Integration test for tables, columns, extension and both constraint names — the constraint-name part fails until T3. Switch the AC-1 test to `typeof(Appointment).Assembly`. (AC-1, AC-2)
   - Deviation: the exclusion-constraint check (`AC2_Migration_CreatesBothExclusionConstraintsOnAppointment`) is committed with `Skip = "Exclusion constraints are added in T3"` instead of failing, so no red test is committed. T3 removes the skip.
-- [ ] T3: Write constraint tests AC-3, AC-4, AC-5, AC-6, AC-7; remove the `Skip` from `AC2_Migration_CreatesBothExclusionConstraintsOnAppointment`; confirm AC-3/AC-4 fail (and AC-2's constraint check), and paste that failing output into Verification. Add the `EXCLUDE` constraints as raw SQL to the migration; all pass. (AC-2, AC-3, AC-4, AC-5, AC-6, AC-7)
+- [x] T3: Write constraint tests AC-3, AC-4, AC-5, AC-6, AC-7; remove the `Skip` from `AC2_Migration_CreatesBothExclusionConstraintsOnAppointment`; confirm AC-3/AC-4 fail (and AC-2's constraint check), and paste that failing output into Verification. Add the `EXCLUDE` constraints as raw SQL to the migration; all pass. (AC-2, AC-3, AC-4, AC-5, AC-6, AC-7)
 - [ ] T4: Api startup: config from `ConnectionStrings__Scheduler`, migrate on startup, `/health` with DB check. Integration tests: 200 against the container, 503 against an unreachable port, using a short connection timeout (`Timeout=2`) so the test does not hang. (AC-9)
 - [ ] T5: `DemoSeeder` (2 dealerships; one service type with exactly one qualified technician at a dealership), run on startup in Development when empty. Integration tests: seed present in Development, no duplicates after a second start, nothing seeded in Production. (AC-8)
 - [ ] T6: `Dockerfile`, `.dockerignore`, `docker-compose.yml` (postgres with healthcheck; API with `ASPNETCORE_ENVIRONMENT=Development` and `ConnectionStrings__Scheduler`). Unit test: no `appsettings*.json` contains `Password=`. Manual check: `docker compose up` from a clean state, then `GET /health` → 200; output recorded in Verification. (AC-10, AC-11)
@@ -96,3 +96,33 @@ Status: In progress <!-- Spec draft → Spec approved → Plan approved → In p
 ## Verification
 
 _Filled in at the end._
+
+### T3: failing run before the exclusion constraints existed
+
+`dotnet test tests/Scheduler.IntegrationTests`, after writing the AC-3 to AC-7 tests and removing the Skip from the AC-2 constraint check, before adding the `EXCLUDE` SQL. AC-5, AC-6 and AC-7 passed in this run because nothing blocks anything without the constraints; they become meaningful once the constraints exist.
+
+```
+  Failed Scheduler.IntegrationTests.Persistence.SchemaTests.AC2_Migration_CreatesBothExclusionConstraintsOnAppointment [9 ms]
+  Error Message:
+   Assert.Equal() Failure: Collections differ
+                                           ↓ (pos 0)
+Expected: string[]                        ["no_bay_overlap", "no_technician_overlap"]
+Actual:   OrderedIterator<string, string> []
+  Stack Trace:
+--- End of stack trace from previous location ---
+  Failed Scheduler.IntegrationTests.Persistence.ExclusionConstraintTests.AC4_OverlappingAppointmentsForSameTechnician_DifferentBays_FailWithNoTechnicianOverlap [14 ms]
+  Error Message:
+   Assert.Throws() Failure: No exception was thrown
+Expected: typeof(Microsoft.EntityFrameworkCore.DbUpdateException)
+  Stack Trace:
+--- End of stack trace from previous location ---
+  Failed Scheduler.IntegrationTests.Persistence.ExclusionConstraintTests.AC3_OverlappingAppointmentsOnSameBay_DifferentTechnicians_FailWithNoBayOverlap [13 ms]
+  Error Message:
+   Assert.Throws() Failure: No exception was thrown
+Expected: typeof(Microsoft.EntityFrameworkCore.DbUpdateException)
+  Stack Trace:
+--- End of stack trace from previous location ---
+Failed!  - Failed:     3, Passed:    17, Skipped:     0, Total:    20, Duration: 976 ms - Scheduler.IntegrationTests.dll (net10.0)
+```
+
+After adding the constraints: unit 1 passed / 0 failed; integration 20 passed / 0 failed / 0 skipped.

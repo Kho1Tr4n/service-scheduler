@@ -81,7 +81,7 @@ public class SchemaTests(PostgresFixture db)
         Assert.Contains("btree_gist", extensions);
     }
 
-    [Fact(Skip = "Exclusion constraints are added in T3")]
+    [Fact]
     public async Task AC2_Migration_CreatesBothExclusionConstraintsOnAppointment()
     {
         await using var connection = await db.OpenConnectionAsync();

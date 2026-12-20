@@ -311,11 +311,31 @@ namespace Scheduler.Infrastructure.Persistence.Migrations
                 name: "ix_vehicle_vehicle_type_id",
                 table: "vehicle",
                 column: "vehicle_type_id");
+
+            // ADR 0001: the database enforces that a bay or a technician never holds two
+            // non-cancelled appointments whose [start_at, end_at) intervals overlap.
+            // EF Core cannot model EXCLUDE constraints, so they are written by hand and are not
+            // in the model snapshot. SchemaTests (AC-2) fails if a later migration drops them.
+            // 'Cancelled' must match AppointmentStatus.Cancelled (stored as text); AC-6 catches a rename.
+            migrationBuilder.Sql("""
+                ALTER TABLE appointment ADD CONSTRAINT no_bay_overlap
+                  EXCLUDE USING gist (bay_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)
+                  WHERE (status <> 'Cancelled');
+                """);
+
+            migrationBuilder.Sql("""
+                ALTER TABLE appointment ADD CONSTRAINT no_technician_overlap
+                  EXCLUDE USING gist (technician_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)
+                  WHERE (status <> 'Cancelled');
+                """);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql("ALTER TABLE appointment DROP CONSTRAINT no_technician_overlap;");
+            migrationBuilder.Sql("ALTER TABLE appointment DROP CONSTRAINT no_bay_overlap;");
+
             migrationBuilder.DropTable(
                 name: "appointment");
 
