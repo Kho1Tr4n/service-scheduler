@@ -1,6 +1,6 @@
 # 02 — Booking API
 
-Status: Spec approved <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
+Status: In progress <!-- Spec draft → Spec approved → Plan approved → In progress → In review → Done -->
 
 ## Spec
 
@@ -119,7 +119,8 @@ Cross-cutting
 
 ## Tasks
 
-- [ ] T1: `DealershipCalendar`: grid, opening hours, local day ↔ UTC, DST cases; add the `TimeProvider` testing package (AC-5, AC-6, AC-25)
+- [x] T1: `DealershipCalendar`: grid, opening hours, local day ↔ UTC, DST cases; add the `TimeProvider` testing package (AC-5, AC-6, AC-25)
+  - Deviation: the `Microsoft.Extensions.TimeProvider.Testing` package is not added yet; `DealershipCalendar` takes no "now", so it moves to T3, where `FakeTimeProvider` is first used.
 - [ ] T2: Ports, result types, `CandidateRanker`: active only, skill filter, rank by minutes then id, same-dealership only (AC-10, AC-11, AC-12)
 - [ ] T3: `BookingService` rule order and checks with fake ports: 404s, `start_in_past`, grid, hours, vehicle type, `service_not_offered`, first failure wins incl. past+off-grid case, price copied (AC-1, AC-3–AC-9)
 - [ ] T4: `BookingService` insert loop: retry only on `SlotTakenException`, limit 5, other errors propagate, `409` when exhausted, retry warning log (AC-13, AC-14, AC-14a)
