@@ -42,11 +42,11 @@ Enforce the invariant in PostgreSQL with two partial exclusion constraints, one 
 ```sql
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
-ALTER TABLE appointments ADD CONSTRAINT no_bay_overlap
+ALTER TABLE appointment ADD CONSTRAINT no_bay_overlap
   EXCLUDE USING gist (bay_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)
   WHERE (status <> 'Cancelled');
 
-ALTER TABLE appointments ADD CONSTRAINT no_technician_overlap
+ALTER TABLE appointment ADD CONSTRAINT no_technician_overlap
   EXCLUDE USING gist (technician_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&)
   WHERE (status <> 'Cancelled');
 ```
