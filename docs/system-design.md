@@ -1,7 +1,9 @@
 # System Design — Unified Service Scheduler (Scenario A)
 
 ## 1. Problem & Scope
-_TODO_
+A dealership service department needs to book service appointments for customer vehicles. Each appointment needs a free service bay and a free technician with the right skill for the whole duration. Two appointments must never hold the same bay or technician at the same time.
+
+This is Scenario A of the assessment. The backend is implemented: ASP.NET Core on .NET 10 with PostgreSQL. There is no frontend; clients use the generated OpenAPI document and [`docs/api/booking.http`](api/booking.http).
 
 ## 2. Assumptions
 - One service type, one bay, one technician and one vehicle per appointment.
@@ -20,10 +22,24 @@ _TODO_
 - Appointment statuses `Completed` and `NoShow` are out of scope.
 
 ## 3. Architecture Diagram
-_TODO (Mermaid)_
+```mermaid
+flowchart TD
+    Client[HTTP client] --> Api
+    Api["Api<br/>endpoints, ProblemDetails, logging, /health"] --> Application
+    Api --> Infrastructure
+    Application["Application<br/>BookingService, AvailabilityService, AppointmentService"] --> Domain
+    Infrastructure["Infrastructure<br/>EF Core DbContext, read store, EfAppointmentWriter"] --> Application
+    Domain["Domain<br/>entities, no framework dependencies"]
+    Infrastructure --> DB[("PostgreSQL<br/>exclusion constraints")]
+```
+
+Arrows show project references. Application defines the ports (read store, writer); Infrastructure implements them. An architecture test checks that Domain references no framework assemblies.
 
 ## 4. Components
-_TODO_
+- **Api:** maps HTTP requests to service calls and results to responses, writes the log lines, applies migrations on startup and seeds demo data in Development.
+- **Application:** all booking logic as plain service classes, with no MediatR: `BookingService`, `AvailabilityService`, `AppointmentService`, plus `BookingRules` and `ResourceSchedule`. They return result types, not exceptions. "Now" comes from `TimeProvider`.
+- **Domain:** plain entity classes.
+- **Infrastructure:** EF Core mapping, migrations, the read store and `EfAppointmentWriter`, which turns `23P01` into `SlotTakenException`.
 
 ### API
 | Method | Path | Purpose |
@@ -50,12 +66,12 @@ Every error is an RFC 7807 ProblemDetails response with a machine-readable `code
 | `422` | `outside_opening_hours` | `[start_at, end_at)` is not inside the dealership's opening hours |
 | `422` | `vehicle_type_not_supported` | The vehicle's type is not supported by the service type |
 | `422` | `service_not_offered` | The dealership has no active technician with the required skill |
-| `409` | `no_availability` | No free bay and technician pair at the requested start; includes up to 3 alternative start times |
+| `409` | `no_availability` | No free bay and technician pair at the requested start; no alternative start times yet ([Future Work](#12-future-work)) |
 | `422` | `appointment_in_past` | Cancelling an appointment that has already started (`start_at <= now`) |
 
 Checks run in a fixed order and only the first failure is returned: `400`, then `404`, then the `422` rules in the order of the table, then `409`.
 
-The `no_availability` alternatives are searched at most 7 days ahead; the list is empty if none are found. Inactive bays and technicians are not candidates; they never produce an error of their own.
+The `409 no_availability` response has no alternative start times yet; see [Future Work](#12-future-work). Inactive bays and technicians are not candidates; they never produce an error of their own.
 
 No OpenAPI file is written by hand. The document is generated from the endpoints and served in Development only, at `/openapi/v1.json`; every operation lists its status codes, with errors as `application/problem+json` ProblemDetails. The `ProblemDetails` schema has the `code` extension with every code in this table as its values (added by a document transformer, `ProblemCodeSchema`).
 
@@ -67,7 +83,7 @@ No OpenAPI file is written by hand. The document is generated from the endpoints
 3. The system picks the bay and technician, always from the requested dealership. This is enforced in the application, with a test; there is no database constraint for now.
 4. Only active bays and active technicians are candidates.
 5. Technicians without the service type's required skill are never candidates. If the dealership has no active technician with that skill, booking returns `422` with code `service_not_offered`.
-6. A bay or technician never holds two overlapping non-cancelled appointments (database exclusion constraints, [ADR 0001](adr/0001-prevent-double-booking.md)). If no bay and technician pair is free, the response is `409` with up to 3 alternative start times within the next 7 days.
+6. A bay or technician never holds two overlapping non-cancelled appointments (database exclusion constraints, [ADR 0001](adr/0001-prevent-double-booking.md)). If no bay and technician pair is free, the response is `409`, with no alternative start times yet ([Future Work](#12-future-work)).
 7. `price` is copied from `service_type.price` when the appointment is booked.
 
 ## 5. Data Model
@@ -194,19 +210,49 @@ Notes:
 `GET /dealerships/{id}/availability` uses the same `BookingRules` and `ResourceSchedule`, so a listed start is bookable at the moment it is listed.
 
 ## 7. Concurrency & Consistency
-_TODO_
+- **Exclusion constraints** (`no_bay_overlap`, `no_technician_overlap`) are the guarantee: PostgreSQL rejects any non-cancelled appointment whose `[start_at, end_at)` overlaps another on the same bay or technician. See [ADR 0001](adr/0001-prevent-double-booking.md).
+- **Advisory locks:** each insert runs in its own transaction and first takes `pg_advisory_xact_lock` on the bay, then on the technician. Requests for the same resource wait in turn instead of deadlocking (`40P01`) inside the constraint check. The locks are not the guarantee. See [ADR 0002](adr/0002-advisory-locks-against-constraint-deadlocks.md).
+- **Retry rule:** only `23P01` is retried. The next candidate that avoids the taken bay or technician is tried, at most 5 attempts in total, then `409 no_availability`. Every other database error, including `40P01`, gives `500`.
+- Each insert uses a new `DbContext`, so a failed insert leaves no tracked entity behind for the next attempt.
+- Cancel is one conditional `UPDATE` and takes no advisory locks, because it only frees a slot.
 
 ## 8. Technology Choices
-_TODO_
+- ASP.NET Core minimal APIs on .NET 10.
+- PostgreSQL 17, chosen for exclusion constraints over `tstzrange` (with `btree_gist`).
+- EF Core with Npgsql and `EFCore.NamingConventions` (snake_case); Fluent mapping in Infrastructure only.
+- Built-in OpenAPI generation (`Microsoft.AspNetCore.OpenApi`), served in Development.
+- Tests: xUnit; Testcontainers for integration tests against a real PostgreSQL; `FakeTimeProvider` for time.
+- Docker Compose for local run: PostgreSQL with a health check and the API.
 
 ## 9. Scalability, Performance, Reliability
-_TODO_
+- The constraints hold with any number of API instances, because the database decides.
+- Migrations run on API startup. With more than one instance this can race; see Future Work.
+- `GET /health` returns `200` when the database is reachable and `503` when it is not. In Docker Compose the API waits for a healthy database and restarts on failure.
+- The concurrency tests send 20 requests for one slot and expect one `201` and nineteen `409`. After the advisory locks, 20 consecutive full integration-suite runs passed, with these tests under one second.
 
 ## 10. Observability
-_TODO_
+Structured log lines with fixed fields. Ids, times and outcomes only: no customer name, phone, email, VIN or plate. Tests check the fields and that no customer data appears.
+
+| Event | EventId | When | Fields |
+|---|---|---|---|
+| `BookingAttempt` | 2000 | Once per `POST /appointments`, including a malformed body | `outcome` (`booked`, `rejected`, `conflict`, `error`), `errorCode`, `retries`, `dealershipId`, `vehicleId`, `serviceTypeId`, `startAt`, `appointmentId`, `bayId`, `technicianId`, `elapsedMs` |
+| `BookingSlotTakenRetry` | 2001 | Warning on each `23P01` retry | constraint, `bayId`, `technicianId`, `startAt`, `dealershipId`, attempt |
+| `CancelAttempt` | 2002 | Once per `POST /appointments/{id}/cancel` | `appointmentId`, `outcome` (`cancelled`, `already_cancelled`, `rejected`, `error`), `errorCode`, `elapsedMs` |
+
+Level is Information, or Error when `outcome` is `error`.
 
 ## 11. Use of GenAI in the Design Phase
-_TODO_
+Claude helped with specs, tests and code, and an independent Claude session reviewed the design and the code. I made the decisions. Corrections are recorded in [`docs/ai-log.md`](ai-log.md). The full account is in the [AI Collaboration Narrative](../README.md#ai-collaboration-narrative).
 
 ## 12. Future Work
-_TODO_
+- `Idempotency-Key` on `POST /appointments`. Without it, a client that retries after a timeout can book a second appointment, because the constraints stop overlapping resources, not repeated requests. Deferred to keep the scope on booking correctness.
+- Alternative start times in the `409` response (Feature 02, T10). The plan is up to 3 start times within the next 7 days, searched in memory with one query per day, which is acceptable at this size.
+- Run migrations as a separate deploy step when there is more than one API instance.
+- Closed days, technician shifts and leave.
+- Enforce the daylight-saving assumption in the data.
+- Reschedule, which must lock both the old and the new resources.
+- Buffer time between appointments.
+- `Completed` and `NoShow` statuses, an admin API, authentication.
+- A database constraint that the bay and technician belong to the same dealership (now enforced in the application only).
+- An API to create customers and vehicles (now seeded only), and vehicle ownership checks.
+- A small frontend.
