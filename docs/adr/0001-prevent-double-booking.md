@@ -63,6 +63,8 @@ Booking flow:
    up to a bounded number of attempts.
 4. If no candidate succeeds, return `409 Conflict` with the nearest available slots.
 
+> Note: alternatives are not implemented yet. The `409` body has an `alternatives` field that is always an empty list. See Future Work in [system-design.md](../system-design.md#12-future-work).
+
 The availability query picks the right resources in almost every case. The constraint guarantees
 correctness in every case.
 

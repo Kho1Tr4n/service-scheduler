@@ -71,7 +71,7 @@ Every error is an RFC 7807 ProblemDetails response with a machine-readable `code
 
 Checks run in a fixed order and only the first failure is returned: `400`, then `404`, then the `422` rules in the order of the table, then `409`.
 
-The `409 no_availability` response has no alternative start times yet; see [Future Work](#12-future-work). Inactive bays and technicians are not candidates; they never produce an error of their own.
+The `409 no_availability` response has no alternative start times yet; see [Future Work](#12-future-work). Its body already has an `alternatives` field, which is always an empty list for now, so the response shape will not change when T10 is added. Inactive bays and technicians are not candidates; they never produce an error of their own.
 
 No OpenAPI file is written by hand. The document is generated from the endpoints and served in Development only, at `/openapi/v1.json`; every operation lists its status codes, with errors as `application/problem+json` ProblemDetails. The `ProblemDetails` schema has the `code` extension with every code in this table as its values (added by a document transformer, `ProblemCodeSchema`).
 
