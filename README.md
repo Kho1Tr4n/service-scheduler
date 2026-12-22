@@ -58,7 +58,34 @@ dotnet test tests/Scheduler.IntegrationTests
 Endpoints, error codes and check order: [`docs/system-design.md`](docs/system-design.md), section 4 (API).
 
 ## AI Collaboration Narrative
-_TODO_
+
+### How I worked
+
+I used two Claude sessions with different jobs. One session worked in this repository: it wrote the feature spec, the tests and the code. The other session was an independent reviewer. I asked it to criticise my ideas and the code, not to agree with me. I passed its findings to the first session, and I made the decisions.
+
+Every feature followed the same steps, set up as a Claude Code skill: a spec with acceptance criteria that I approved, then a plan, then tests written first and shown failing, then the code. Inside the repo, a read only reviewer agent checked each feature against its plan as a step of the workflow. A stop hook ran the unit tests every time the AI stopped and made it report any failure. Integration tests I ran myself, or asked the AI to run, before each commit. Every time the AI was wrong and someone corrected it, I recorded it in [docs/ai-log.md](docs/ai-log.md).
+
+I made the design decisions: the scope (Scenario A, backend only), the data model, choosing the least busy technician, and one rule for "the appointment has started" (`start_at <= now`) for both booking and cancelling. When there were options, I chose between them after reading the trade-offs. I also checked things by hand: I ran the API in Docker, checked the database with psql, and broke the architecture test on purpose to see it fail.
+
+### The most useful bug
+
+The concurrency test sends 20 booking requests for the same slot. It must give one 201 and nineteen 409. The reviewer ran the test suite many times and saw it fail once: the losers got 500 after up to 19 seconds. We asked the implementing session to print every status and exception instead of guessing. The cause was a PostgreSQL deadlock (40P01) inside the exclusion constraint check. No double booking happened, but the response was wrong.
+
+There were two options: treat 40P01 like a normal conflict and retry, or remove the cause. I chose to remove the cause. Each insert now takes advisory locks on the bay and then the technician, always in that order, so requests for the same resource take turns. The constraint is still the only guarantee against double booking ([ADR 0002](docs/adr/0002-advisory-locks-against-constraint-deadlocks.md)). After the fix, 20 runs in a row passed, and the test takes under one second. A retry would have hidden the problem.
+
+### When the reviewer was wrong
+
+AI review is not always right. The reviewer once suggested an extra condition in the cancel query and gave a reason for it. The implementing session added it and repeated the reason in four places without checking it. In the next review the reviewer found that the reason was impossible: the service reads the clock once and uses the same value in both checks. We kept the code as an extra safety check and fixed every description. The lesson I took from this: check every reason against the code, whoever gives it.
+
+### What I learned
+
+The database has to own the rule. I put the no-overlap rule in PostgreSQL from the start, as an exclusion constraint, because a check in C# cannot see a second request that runs at the same moment. The constraint is checked inside the transaction, so two bookings for the same bay or technician can never both be saved.
+
+A test that passes once proves very little. The concurrency test passed on my machine, but it deadlocked when we ran the suite many times in a row. Since then I run a concurrency test 20 times before I trust it.
+
+A confident answer is not evidence. Both the AI and the reviewer were wrong at least once, and they sounded just as sure as when they were right. Now I ask for a failing test or a log line before I accept a finding.
+
+If I did it again, I would study each review finding myself before accepting it, not only read the report. I would also run the concurrency tests many times from the first day, not only after something failed.
 
 ## Claude Code setup
 
